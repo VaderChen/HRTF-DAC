@@ -23,7 +23,61 @@ static const char *TAG = "TX_MAIN";
 
 // Core 0 USB -> Core 1 DSP 無鎖環形緩衝區
 static lockfree_ringbuf_t s_audio_rb;
-static _Atomic bool s_host_muted = false;
+static _Atomic bool     s_host_muted    = false;
+static _Atomic uint32_t s_current_sr_hz = AUDIO_SAMPLE_RATE;
+
+// UAC2 雙取樣率 (44.1 kHz / 48 kHz) Clock Entity 攔截實作
+extern bool __real_tud_audio_get_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p_request);
+extern bool __real_tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p_request, uint8_t *buf);
+
+static const uint32_t s_supported_rates[2] = { 44100U, 48000U };
+
+bool __wrap_tud_audio_get_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p_request)
+{
+    audio_control_request_t const *req = (audio_control_request_t const *)p_request;
+    if (req->bEntityID == UAC2_ENTITY_CLOCK) {
+        if (req->bControlSelector == AUDIO_CS_CTRL_SAM_FREQ) {
+            if (req->bRequest == AUDIO_CS_REQ_CUR) {
+                audio_control_cur_4_t curf = {
+                    .bCur = (int32_t)tu_htole32(atomic_load_explicit(&s_current_sr_hz, memory_order_relaxed))
+                };
+                return tud_audio_buffer_and_schedule_control_xfer(rhport, p_request, &curf, sizeof(curf));
+            } else if (req->bRequest == AUDIO_CS_REQ_RANGE) {
+                audio_control_range_4_n_t(2) rangef = {
+                    .wNumSubRanges = tu_htole16(2),
+                    .subrange = {
+                        { .bMin = (int32_t)s_supported_rates[0], .bMax = (int32_t)s_supported_rates[0], .bRes = 0 },
+                        { .bMin = (int32_t)s_supported_rates[1], .bMax = (int32_t)s_supported_rates[1], .bRes = 0 },
+                    }
+                };
+                return tud_audio_buffer_and_schedule_control_xfer(rhport, p_request, &rangef, sizeof(rangef));
+            }
+        } else if (req->bControlSelector == AUDIO_CS_CTRL_CLK_VALID && req->bRequest == AUDIO_CS_REQ_CUR) {
+            audio_control_cur_1_t cur_valid = { .bCur = 1 };
+            return tud_audio_buffer_and_schedule_control_xfer(rhport, p_request, &cur_valid, sizeof(cur_valid));
+        }
+        return false;
+    }
+    return __real_tud_audio_get_req_entity_cb(rhport, p_request);
+}
+
+bool __wrap_tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p_request, uint8_t *buf)
+{
+    audio_control_request_t const *req = (audio_control_request_t const *)p_request;
+    if (req->bEntityID == UAC2_ENTITY_CLOCK) {
+        if (req->bRequest == AUDIO_CS_REQ_CUR &&
+            req->bControlSelector == AUDIO_CS_CTRL_SAM_FREQ &&
+            req->wLength == sizeof(audio_control_cur_4_t)) {
+            uint32_t target_sr = (uint32_t)((audio_control_cur_4_t const *)buf)->bCur;
+            if (target_sr == 44100U || target_sr == 48000U) {
+                atomic_store_explicit(&s_current_sr_hz, target_sr, memory_order_relaxed);
+                return true;
+            }
+        }
+        return false;
+    }
+    return __real_tud_audio_set_req_entity_cb(rhport, p_request, buf);
+}
 
 // CDC + UART0 雙重除錯日誌分流
 static vprintf_like_t s_orig_vprintf = NULL;
@@ -116,9 +170,14 @@ static void dsp_wifi_task(void *pvParameters)
         dsp_blocks++;
         pkt_fill_frames += DSP_BLOCK_FRAMES;
 
-        // 3. 湊滿 256 stereo frames (1024 bytes ≈ 5.8ms) 即交給 Core 0 Wi-Fi UDP 發射
+        // 3. 湊滿 256 stereo frames (1024 bytes) 即交給 Core 0 Wi-Fi UDP 發射 (夾帶目前取樣率供 RX 同步)
         if (pkt_fill_frames >= WIFI_AUDIO_PKT_FRAMES) {
-            wifi_tx_submit_packet(pkt_pcm, WIFI_AUDIO_PKT_FRAMES, atomic_load(&s_host_muted));
+            wifi_tx_submit_packet(
+                pkt_pcm,
+                WIFI_AUDIO_PKT_FRAMES,
+                atomic_load_explicit(&s_current_sr_hz, memory_order_relaxed),
+                atomic_load(&s_host_muted)
+            );
             pkt_fill_frames = 0;
         }
 
@@ -176,6 +235,8 @@ void app_main(void)
         .set_mute_cb       = uac_set_mute_cb,
         .set_volume_cb     = uac_set_volume_cb,
         .cb_ctx            = NULL,
+        .spk_itf_num       = 1,
+        .mic_itf_num       = 0,
     };
     ESP_ERROR_CHECK(uac_device_init(&uac_cfg));
 

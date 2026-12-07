@@ -5,6 +5,10 @@
 Turn an **Arduino Nano ESP32 (ESP32-S3)** into a driverless **5.1-channel USB Audio Class 2.0 (UAC2) sound card (44.1 kHz / 16-bit)** with real-time on-chip **10 × 128-tap HRTF binaural convolution** accelerated by `esp-dsp`. Includes both a **local PCM5102A DAC + 128×64 I2C OLED dashboard** build and a **dual-board lossless Wi-Fi UDP audio** extension.
 
 <p align="center">
+  <img src="assets/macos_51_setup.jpg" alt="macOS Audio MIDI Setup recognizing ESP32 5.1 HRTF Audio as 5.1 Surround" width="540">
+</p>
+
+<p align="center">
   <img src="std_local_dac/hardware/wiring_diagram.svg" alt="std_local_dac Wiring Diagram" width="820">
 </p>
 
@@ -18,7 +22,7 @@ Turn an **Arduino Nano ESP32 (ESP32-S3)** into a driverless **5.1-channel USB Au
 │   └── hardware/
 │       ├── wiring_diagram.svg / .md    # Vector wiring diagram & hardware checklist
 │       └── enclosure/                  # Bambu Studio .3mf enclosure + parametric OpenSCAD source
-├── ext_wifi_lossless/                  # [Phase 2] Lossless Wi-Fi Audio (SoftAP + Unicast UDP)
+├── ext_wifi_lossless/                  # [Phase 2] Lossless Wi-Fi Audio (🚧 WIP / Untested on Hardware)
 │   ├── tx_usb_hrtf_wifi/               # TX (ESP32-S3): USB 5.1 -> HRTF -> Lossless UDP stream
 │   └── rx_wifi_dac/                    # RX (ESP32/S3): Jitter Buffer + ASRC -> PCM5102A DAC
 └── tools/
@@ -34,7 +38,7 @@ Turn an **Arduino Nano ESP32 (ESP32-S3)** into a driverless **5.1-channel USB Au
   - **Core 1:** Dedicated real-time DSP running 10 × 128-tap `dsps_fir_f32` (ESP32-S3 `_aes3` SIMD/FPU accelerated) FIR filters, `-3 dB` LFE downmix, soft-clipping saturation protection, and I2S DMA output.
 - **128×64 I2C OLED Dashboard:** Displays mode (`HRTF3D` / `BYPASS` / `MUTE`), volume, Core 1 DSP load, and 6-channel real-time horizontal VU meters with peak-hold indicators (gracefully runs headless if no OLED is attached).
 - **Bambu Studio 3D-Printable Enclosure:** Ready-to-slice, support-free, 100% watertight [std_local_dac_enclosure_bambu.3mf](std_local_dac/hardware/enclosure/std_local_dac_enclosure_bambu.3mf) plus parametric [enclosure.scad](std_local_dac/hardware/enclosure/enclosure.scad).
-- **Lossless Wi-Fi Audio (`ext_wifi_lossless`):** 1.43 Mbps uncompressed stereo PCM over unicast UDP (`WIFI_PS_NONE` + WMM Voice QoS), paired with a PI-controlled software ASRC on the receiver to eliminate long-term crystal clock drift.
+- **Lossless Wi-Fi Audio (`ext_wifi_lossless` — 🚧 WIP / Untested on Hardware):** 1.43–1.54 Mbps uncompressed stereo PCM (44.1 / 48 kHz auto-synced) over unicast UDP (`WIFI_PS_NONE` + WMM Voice QoS), paired with a PI-controlled software ASRC on the receiver. *Note: Build-verified, but not yet tested on dual physical boards.*
 
 ## Hardware Wiring (`std_local_dac`)
 

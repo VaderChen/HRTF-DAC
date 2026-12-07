@@ -33,8 +33,10 @@ static EventGroupHandle_t s_wifi_ev = NULL;
 static jitter_buffer_t s_jb;
 static i2s_chan_handle_t s_i2s_tx_handle = NULL;
 
-static _Atomic uint32_t s_rx_pkts   = 0;
-static _Atomic uint32_t s_lost_pkts = 0;
+static _Atomic uint32_t s_rx_pkts         = 0;
+static _Atomic uint32_t s_lost_pkts       = 0;
+static _Atomic uint32_t s_active_sr_hz    = AUDIO_SAMPLE_RATE;
+static _Atomic uint32_t s_reconfig_sr_req = 0;
 
 // =============================================================================
 // Wi-Fi STA 事件處理 (自動連線至 TX 的 SoftAP: ESP32_HRTF_51)
@@ -193,6 +195,13 @@ static void rx_udp_task(void *pvParameters)
             continue;
         }
 
+        // 檢查 TX 端是否切換了取樣率 (44.1 kHz <-> 48 kHz)
+        if ((pkt.sample_rate_hz == 44100U || pkt.sample_rate_hz == 48000U) &&
+            pkt.sample_rate_hz != atomic_load_explicit(&s_active_sr_hz, memory_order_relaxed)) {
+            atomic_store_explicit(&s_active_sr_hz, pkt.sample_rate_hz, memory_order_relaxed);
+            atomic_store_explicit(&s_reconfig_sr_req, pkt.sample_rate_hz, memory_order_release);
+        }
+
         // 序號連續性檢查 (偵測掉包)
         if (has_seq && pkt.seq != expected_seq) {
             int32_t diff = (int32_t)(pkt.seq - expected_seq);
@@ -234,6 +243,19 @@ static void rx_play_task(void *pvParameters)
     ESP_LOGI(TAG, "ASRC + I2S play task running on Core %d", xPortGetCoreID());
 
     while (1) {
+        // 若收到 TX 端取樣率變更通知，動態重設 PCM5102A I2S 時脈並重新預填緩衝區
+        uint32_t new_sr = atomic_exchange_explicit(&s_reconfig_sr_req, 0, memory_order_acquire);
+        if (new_sr == 44100U || new_sr == 48000U) {
+            i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(new_sr);
+            i2s_channel_disable(s_i2s_tx_handle);
+            ESP_ERROR_CHECK(i2s_channel_reconfig_std_clock(s_i2s_tx_handle, &clk_cfg));
+            ESP_ERROR_CHECK(i2s_channel_enable(s_i2s_tx_handle));
+            jb_init(&s_jb);
+            asrc_drift_init(&asrc);
+            playing = false;
+            ESP_LOGI(TAG, "Synced RX I2S clock to TX sample rate -> %" PRIu32 " Hz", new_sr);
+        }
+
         if (!playing) {
             // 啟動播放前先等 Jitter Buffer 預填至目標水位 (~23.2ms)
             if (jb_available_frames(&s_jb) >= JB_TARGET_FILL_FRAMES) {

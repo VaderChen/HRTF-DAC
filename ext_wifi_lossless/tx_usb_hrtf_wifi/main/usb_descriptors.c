@@ -26,11 +26,7 @@ enum {
 #define EPNUM_CDC_0_OUT             0x03    // Bulk OUT
 #define EPNUM_CDC_0_IN              0x83    // Bulk IN
 
-// UAC2 實體 ID (Entity IDs)
-#define UAC2_ENTITY_CLOCK               0x04
-#define UAC2_ENTITY_SPK_INPUT_TERMINAL  0x01
-#define UAC2_ENTITY_SPK_FEATURE_UNIT    0x02
-#define UAC2_ENTITY_SPK_OUTPUT_TERMINAL 0x03
+// UAC2 實體 ID 已由 uac_descriptors.h 定義 (CLOCK=0x04, IN=0x01, FU=0x02, OUT=0x03)
 
 // =============================================================================
 // UAC2 5.1 空間聲道位元遮罩 (bmChannelConfig, 32-bit)
@@ -145,7 +141,7 @@ static uint8_t const desc_configuration[] = {
                              6, UAC2_51_CHANNEL_CONFIG, 0x00),
 
     // Class-Specific AS Format Type I Descriptor (6 bytes): 2 bytes/slot, 16-bit
-    TUD_AUDIO_DESC_TYPE_I_FORMAT(CFG_TUD_AUDIO_FUNC_1_N_BYTES_PER_SAMPLE_RX, 16),
+    TUD_AUDIO_DESC_TYPE_I_FORMAT(CFG_TUD_AUDIO_FUNC_1_FORMAT_1_N_BYTES_PER_SAMPLE_RX, 16),
 
     // Standard AS Isochronous Audio Data Endpoint Descriptor (7 bytes)
     TUD_AUDIO_DESC_STD_AS_ISO_EP(

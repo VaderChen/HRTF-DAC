@@ -5,6 +5,10 @@
 **Arduino Nano ESP32 (ESP32-S3)** 를 드라이버 설치가 필요 없는 **5.1채널 USB 오디오 장치(UAC2, 44.1 kHz / 16-bit)** 로 에뮬레이션하고, `esp-dsp` 하드웨어 가속을 통해 **10개의 128-tap HRTF 컨볼루션**을 실시간으로 연산하여 3D 입체 음향 2채널 스테레오로 믹싱하는 프로젝트입니다. **로컬 PCM5102A DAC + 128×64 I2C OLED 대시보드 버전**과 **듀얼 보드 Wi-Fi 무손실 전송 버전**을 모두 포함합니다.
 
 <p align="center">
+  <img src="assets/macos_51_setup.jpg" alt="macOS 오디오 MIDI 설정에서 ESP32 5.1 HRTF Audio가 5.1 서라운드로 인식된 화면" width="540">
+</p>
+
+<p align="center">
   <img src="std_local_dac/hardware/wiring_diagram.svg" alt="std_local_dac Wiring Diagram" width="820">
 </p>
 
@@ -18,7 +22,7 @@
 │   └── hardware/
 │       ├── wiring_diagram.svg / .md    # 벡터 배선도 및 연결 가이드
 │       └── enclosure/                  # Bambu Studio 전용 .3mf 케이스 + OpenSCAD 원본
-├── ext_wifi_lossless/                  # [2단계] Wi-Fi 무손실 무선 전송 버전 (SoftAP + UDP)
+├── ext_wifi_lossless/                  # [2단계] Wi-Fi 무손실 무선 전송 버전 (🚧 개발 중 / 실기 미테스트)
 │   ├── tx_usb_hrtf_wifi/               # 송신기(TX): ESP32-S3 UAC2 5.1 -> HRTF -> 유니캐스트 UDP
 │   └── rx_wifi_dac/                    # 수신기(RX): ESP32/S3 -> Jitter Buffer + ASRC -> PCM5102A
 └── tools/
@@ -34,7 +38,7 @@
   - **Core 1:** 10 × 128-tap `dsps_fir_f32`(ESP32-S3 `_aes3` 가속) HRTF 컨볼루션, LFE `-3 dB` 믹싱, 소프트 클리핑 보호 및 I2S DMA 출력을 전담합니다.
 - **128×64 I2C OLED 실시간 대시보드:** 동작 모드(`HRTF3D` / `BYPASS` / `MUTE`), 볼륨, Core 1 CPU 부하 및 피크 홀드 기능이 포함된 6채널 수평 VU 미터를 표시합니다(OLED 미연결 시에도 자동으로 정상 동작).
 - **Bambu Studio 3D 프린팅 케이스:** 서포트 없이 바로 출력 가능한 100% 수밀 [std_local_dac_enclosure_bambu.3mf](std_local_dac/hardware/enclosure/std_local_dac_enclosure_bambu.3mf) 파일과 OpenSCAD 원본을 제공합니다.
-- **Wi-Fi 무손실 전송(`ext_wifi_lossless`):** 1.43 Mbps 무압축 스테레오 PCM을 유니캐스트 UDP로 저지연 전송하며, 수신단의 PI 제어 소프트웨어 ASRC로 양단 클럭 드리프트로 인한 잡음을 제거합니다.
+- **Wi-Fi 무손실 전송(`ext_wifi_lossless` — 🚧 개발 중 / 실기 미테스트):** 1.43–1.54 Mbps 무압축 스테레오 PCM(44.1 / 48 kHz 자동 동기화)을 유니캐스트 UDP로 저지연 전송하며, 수신단의 PI 제어 소프트웨어 ASRC로 클럭 드리프트를 보정합니다. *참고: 빌드 검증은 완료되었으나 듀얼 보드 실기 테스트는 아직 진행되지 않았습니다.*
 
 ## 하드웨어 배선 (`std_local_dac`)
 

@@ -13,7 +13,7 @@ extern "C" {
 esp_err_t wifi_tx_init(void);
 
 // 由 Core 1 HRTF DSP 呼叫：將打包好的 256-frame 立體聲 PCM 封包送入發送佇列 (非阻塞)
-bool wifi_tx_submit_packet(const int16_t *stereo_pcm, uint16_t n_frames, bool muted);
+bool wifi_tx_submit_packet(const int16_t *stereo_pcm, uint16_t n_frames, uint32_t sample_rate_hz, bool muted);
 
 // 查詢目前是否有接收端 (RX) 連線並註冊成功
 bool wifi_tx_is_peer_connected(void);

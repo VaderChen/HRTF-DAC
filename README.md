@@ -5,6 +5,10 @@
 將 **Arduino Nano ESP32 (ESP32-S3)** 模擬為免驅動 **5.1 聲道 USB 音效卡 (UAC2, 44.1 kHz / 16-bit)**，於晶片內部透過 `esp-dsp` 硬體向量指令即時執行 **10 組 128-tap HRTF 卷積**，將 5.1 環繞音訊混音為具備 3D 空間感的 2 聲道立體聲，並支援**本地 PCM5102A DAC + 128×64 I2C OLED 儀表板**與**雙板 Wi-Fi 無損傳輸**兩種模式。
 
 <p align="center">
+  <img src="assets/macos_51_setup.jpg" alt="macOS 音訊 MIDI 設定辨識為 ESP32 5.1 HRTF Audio 5.1 環繞音效" width="540">
+</p>
+
+<p align="center">
   <img src="std_local_dac/hardware/wiring_diagram.svg" alt="std_local_dac Wiring Diagram" width="820">
 </p>
 
@@ -18,7 +22,7 @@
 │   └── hardware/
 │       ├── wiring_diagram.svg / .md    # 硬體向量配線圖與接線手冊
 │       └── enclosure/                  # 拓竹 Bambu Studio .3mf 外殼 + OpenSCAD 參數原始檔
-├── ext_wifi_lossless/                  # 【區塊二】雙板 Wi-Fi 無損無線傳輸版 (SoftAP + UDP)
+├── ext_wifi_lossless/                  # 【區塊二】雙板 Wi-Fi 無損無線傳輸版 (🚧 開發中／尚未實機測試)
 │   ├── tx_usb_hrtf_wifi/               # 發射端 (TX)：ESP32-S3 UAC2 5.1 -> HRTF -> 單播無損 UDP
 │   └── rx_wifi_dac/                    # 接收端 (RX)：ESP32/S3 -> Jitter Buffer + ASRC -> PCM5102A
 └── tools/
@@ -34,7 +38,7 @@
   - **Core 1：** 專責 10 組 128-tap `dsps_fir_f32`（ESP32-S3 `_aes3` 硬體加速）HRTF 卷積、LFE `-3 dB` 均分混音、軟限幅防溢位與 I2S DMA 輸出。
 - **128×64 I2C OLED 即時儀表板：** 頂部顯示模式（`HRTF3D` / `BYPASS` / `MUTE`）、音量與 Core 1 負載；下方顯示 6 聲道即時水平 VU 表與峰值保持指標（未接螢幕時自動無螢幕運行）。
 - **拓竹 3D 列印外殼：** 提供免支撐、100% 封閉水密的 [std_local_dac_enclosure_bambu.3mf](std_local_dac/hardware/enclosure/std_local_dac_enclosure_bambu.3mf)，直接拖入 Bambu Studio 即可切片。
-- **雙板 Wi-Fi 無損傳輸（`ext_wifi_lossless`）：** 1.43 Mbps 未壓縮立體聲 PCM 單播 UDP（關閉省電模式 + WMM Voice 優先權），接收端內建 PI 控制器 + 軟體 ASRC 時脈漂移補償，長時間播放零爆音。
+- **雙板 Wi-Fi 無損傳輸（`ext_wifi_lossless` — 🚧 開發中／尚未實機測試）：** 1.43–1.54 Mbps 未壓縮立體聲 PCM（支援 44.1 kHz / 48 kHz 自動同步）單播 UDP（關閉省電模式 + WMM Voice 優先權），接收端內建 PI 控制器 + 軟體 ASRC 時脈漂移補償。*註：目前已通過編譯驗證，尚未於雙板實機上完成無線音訊測試。*
 
 ## 硬體接線（`std_local_dac`）
 

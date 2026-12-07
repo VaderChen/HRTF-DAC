@@ -10,6 +10,7 @@
 #include "freertos/queue.h"
 
 #include "esp_wifi.h"
+#include "esp_idf_version.h"
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_log.h"
@@ -167,7 +168,11 @@ esp_err_t wifi_tx_init(void)
 
     // 關鍵低延遲設定：強制關閉 Wi-Fi 省電模式並使用 20MHz 穩定頻寬
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+    ESP_ERROR_CHECK(esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW20));
+#else
     ESP_ERROR_CHECK(esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20));
+#endif
 
     // 建立 Core 1 -> Core 0 封包傳遞佇列
     s_tx_queue = xQueueCreate(TX_QUEUE_DEPTH, sizeof(wifi_audio_packet_t));
@@ -187,17 +192,18 @@ esp_err_t wifi_tx_init(void)
     return (ok == pdPASS) ? ESP_OK : ESP_FAIL;
 }
 
-bool wifi_tx_submit_packet(const int16_t *stereo_pcm, uint16_t n_frames, bool muted)
+bool wifi_tx_submit_packet(const int16_t *stereo_pcm, uint16_t n_frames, uint32_t sample_rate_hz, bool muted)
 {
     if (!s_tx_queue || n_frames > WIFI_AUDIO_PKT_FRAMES) {
         return false;
     }
 
     wifi_audio_packet_t pkt;
-    pkt.magic    = WIFI_AUDIO_MAGIC;
-    pkt.seq      = 0; // 由 Core 0 發送端統一填入遞增序號
-    pkt.n_frames = n_frames;
-    pkt.flags    = muted ? WIFI_AUDIO_FLAG_MUTED : 0;
+    pkt.magic          = WIFI_AUDIO_MAGIC;
+    pkt.seq            = 0; // 由 Core 0 發送端統一填入遞增序號
+    pkt.sample_rate_hz = sample_rate_hz;
+    pkt.n_frames       = n_frames;
+    pkt.flags          = muted ? WIFI_AUDIO_FLAG_MUTED : 0;
     memcpy(pkt.pcm, stereo_pcm, n_frames * AUDIO_OUT_CHANNELS * sizeof(int16_t));
 
     // 非阻塞送入佇列，絕不卡住 Core 1 即時 DSP
