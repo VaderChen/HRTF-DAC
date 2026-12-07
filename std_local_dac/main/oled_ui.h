@@ -15,6 +15,7 @@ typedef struct {
     bool     muted;                        // 主機靜音狀態
     uint8_t  volume_pct;                   // 音量 (0~100)
     uint8_t  cpu_load_pct;                 // Core 1 DSP 負載百分比 (0~100)
+    uint32_t sample_rate_hz;               // 目前取樣率 (44100 或 48000)
     float    peaks[AUDIO_IN_CHANNELS];     // 6 聲道輸入線性峰值 (0.0~1.0)
 } oled_status_t;
 

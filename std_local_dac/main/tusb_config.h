@@ -36,12 +36,12 @@ extern "C" {
 #define CFG_TUD_VENDOR              0
 
 // =============================================================================
-// UAC2 5.1 聲道揚聲器設定 (44.1 kHz / 16-bit / 6 聲道，與 usb_device_uac.c 對齊)
+// UAC2 5.1 聲道揚聲器設定 (支援 44.1 kHz / 48 kHz 動態切換, 16-bit, 6 聲道)
 // =============================================================================
 #define CFG_TUD_AUDIO_FUNC_1_DESC_LEN                 152
 #define CFG_TUD_AUDIO_FUNC_1_N_FORMATS                1
 #define CFG_TUD_AUDIO_FUNC_1_N_AS_INT                 1
-#define CFG_TUD_AUDIO_FUNC_1_MAX_SAMPLE_RATE          44100
+#define CFG_TUD_AUDIO_FUNC_1_MAX_SAMPLE_RATE          48000
 #define CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX            6
 #define CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_TX            0
 
@@ -52,14 +52,14 @@ extern "C" {
 #define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_FRAME_SZ_RX            (2 * 6)
 #define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_FRAME_SZ_TX            0
 
-// SPK OUT EP: (44 + 2) * 12 = 552 bytes/ms (< 1023B USB Full-Speed 上限)
+// SPK OUT EP: 以最高 48kHz 計算 (48 + 2) * 12 = 600 bytes/ms (< 1023B USB Full-Speed 上限)
 // 注意：usb_device_uac.c 會無條件編譯 feedback 與 tx_done 回呼，故保留 EP_IN / FEEDBACK 巨集開啟
 #define CFG_TUD_AUDIO_ENABLE_EP_OUT                   1
 #define CFG_TUD_AUDIO_ENABLE_EP_IN                    1
 #define CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP              1
 #define CFG_TUD_AUDIO_ENABLE_FEEDBACK_FORMAT_CORRECTION 1
 
-#define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_EP_SZ_OUT       ((44100 / 1000 + 2) * 12)
+#define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_EP_SZ_OUT       ((48000 / 1000 + 2) * 12)
 #define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX            CFG_TUD_AUDIO_FUNC_1_FORMAT_1_EP_SZ_OUT
 #define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ         (CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX * 8)
 

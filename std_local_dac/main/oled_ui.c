@@ -55,6 +55,7 @@ static const glyph_5x7_t s_font[] = {
     {'E', {0x7F, 0x49, 0x49, 0x49, 0x41}},
     {'F', {0x7F, 0x09, 0x09, 0x09, 0x01}},
     {'H', {0x7F, 0x08, 0x08, 0x08, 0x7F}},
+    {'K', {0x7F, 0x08, 0x14, 0x22, 0x41}},
     {'L', {0x7F, 0x40, 0x40, 0x40, 0x40}},
     {'M', {0x7F, 0x02, 0x0C, 0x02, 0x7F}},
     {'P', {0x7F, 0x09, 0x09, 0x09, 0x06}},
@@ -239,10 +240,11 @@ void oled_ui_render(const oled_status_t *st)
     memset(s_fb, 0, sizeof(s_fb));
 
     // --- 頂部狀態列 (y = 0..7) ---
-    const char *mode_str = st->muted ? "MUTE" : (st->bypass_mode ? "BYPASS" : "HRTF3D");
+    const char *mode_str = st->muted ? "MUTE" : (st->bypass_mode ? "BYPS" : "HRTF");
+    const char *sr_str   = (st->sample_rate_hz >= 48000U) ? "48K" : "44K";
     char header[24];
-    snprintf(header, sizeof(header), "%-6s V:%3u C:%2u%%",
-             mode_str, (unsigned)st->volume_pct, (unsigned)st->cpu_load_pct);
+    snprintf(header, sizeof(header), "%-4s %3s V:%3u C:%2u%%",
+             mode_str, sr_str, (unsigned)st->volume_pct, (unsigned)st->cpu_load_pct);
     fb_draw_str(0, 0, header);
 
     // 分隔線 (y = 9)

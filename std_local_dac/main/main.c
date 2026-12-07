@@ -37,9 +37,71 @@ static i2s_chan_handle_t s_i2s_tx_handle = NULL;
 static _Atomic bool s_selftest_req = false;
 
 // 供 OLED 儀表板顯示的執行期狀態快照
-static _Atomic uint8_t s_ui_volume_pct   = 100;
-static _Atomic bool    s_ui_muted        = false;
-static _Atomic uint8_t s_ui_cpu_load_pct = 0;
+static _Atomic uint8_t  s_ui_volume_pct     = 100;
+static _Atomic bool     s_ui_muted          = false;
+static _Atomic uint8_t  s_ui_cpu_load_pct   = 0;
+static _Atomic uint32_t s_current_sr_hz     = AUDIO_SAMPLE_RATE; // 預設 44100 Hz，可由主機切換至 48000 Hz
+static _Atomic uint32_t s_reconfig_sr_req   = 0;
+
+// =============================================================================
+// UAC2 雙取樣率 (44.1 kHz / 48 kHz) Clock Entity 攔截實作
+//   透過 linker --wrap 擴充 espressif/usb_device_uac，讓 Windows / macOS
+//   可於系統音效設定中自由切換 44.1 kHz 或 48 kHz，並即時重設 PCM5102A I2S 時脈
+// =============================================================================
+extern bool __real_tud_audio_get_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p_request);
+extern bool __real_tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p_request, uint8_t *buf);
+
+static const uint32_t s_supported_rates[2] = { 44100U, 48000U };
+
+bool __wrap_tud_audio_get_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p_request)
+{
+    audio_control_request_t const *req = (audio_control_request_t const *)p_request;
+    if (req->bEntityID == UAC2_ENTITY_CLOCK) {
+        if (req->bControlSelector == AUDIO_CS_CTRL_SAM_FREQ) {
+            if (req->bRequest == AUDIO_CS_REQ_CUR) {
+                audio_control_cur_4_t curf = {
+                    .bCur = (int32_t)tu_htole32(atomic_load_explicit(&s_current_sr_hz, memory_order_relaxed))
+                };
+                return tud_audio_buffer_and_schedule_control_xfer(rhport, p_request, &curf, sizeof(curf));
+            } else if (req->bRequest == AUDIO_CS_REQ_RANGE) {
+                audio_control_range_4_n_t(2) rangef = {
+                    .wNumSubRanges = tu_htole16(2),
+                    .subrange = {
+                        { .bMin = (int32_t)s_supported_rates[0], .bMax = (int32_t)s_supported_rates[0], .bRes = 0 },
+                        { .bMin = (int32_t)s_supported_rates[1], .bMax = (int32_t)s_supported_rates[1], .bRes = 0 },
+                    }
+                };
+                return tud_audio_buffer_and_schedule_control_xfer(rhport, p_request, &rangef, sizeof(rangef));
+            }
+        } else if (req->bControlSelector == AUDIO_CS_CTRL_CLK_VALID && req->bRequest == AUDIO_CS_REQ_CUR) {
+            audio_control_cur_1_t cur_valid = { .bCur = 1 };
+            return tud_audio_buffer_and_schedule_control_xfer(rhport, p_request, &cur_valid, sizeof(cur_valid));
+        }
+        return false;
+    }
+    return __real_tud_audio_get_req_entity_cb(rhport, p_request);
+}
+
+bool __wrap_tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p_request, uint8_t *buf)
+{
+    audio_control_request_t const *req = (audio_control_request_t const *)p_request;
+    if (req->bEntityID == UAC2_ENTITY_CLOCK) {
+        if (req->bRequest == AUDIO_CS_REQ_CUR &&
+            req->bControlSelector == AUDIO_CS_CTRL_SAM_FREQ &&
+            req->wLength == sizeof(audio_control_cur_4_t)) {
+            uint32_t target_sr = (uint32_t)((audio_control_cur_4_t const *)buf)->bCur;
+            if (target_sr == 44100U || target_sr == 48000U) {
+                if (target_sr != atomic_load_explicit(&s_current_sr_hz, memory_order_relaxed)) {
+                    atomic_store_explicit(&s_current_sr_hz, target_sr, memory_order_relaxed);
+                    atomic_store_explicit(&s_reconfig_sr_req, target_sr, memory_order_release);
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+    return __real_tud_audio_set_req_entity_cb(rhport, p_request, buf);
+}
 
 // 除錯日誌同步：同時輸出至 UART0 與 TinyUSB CDC 虛擬序列埠
 static vprintf_like_t s_orig_vprintf = NULL;
@@ -226,7 +288,19 @@ static void dsp_i2s_task(void *pvParameters)
     ESP_LOGI(TAG, "DSP+I2S task started on Core %d", xPortGetCoreID());
 
     while (1) {
-        // 優先檢查是否有自檢音請求
+        // 優先檢查主機是否動態切換取樣率 (44.1 kHz <-> 48 kHz)
+        uint32_t new_sr = atomic_exchange_explicit(&s_reconfig_sr_req, 0, memory_order_acquire);
+        if (new_sr == 44100U || new_sr == 48000U) {
+            i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(new_sr);
+            i2s_channel_disable(s_i2s_tx_handle);
+            ESP_ERROR_CHECK(i2s_channel_reconfig_std_clock(s_i2s_tx_handle, &clk_cfg));
+            ESP_ERROR_CHECK(i2s_channel_enable(s_i2s_tx_handle));
+            rb_init(&s_audio_rb);
+            streaming = false;
+            ESP_LOGI(TAG, "Sample rate switched dynamically -> %" PRIu32 " Hz", new_sr);
+        }
+
+        // 檢查是否有自檢音請求
         if (atomic_exchange(&s_selftest_req, false)) {
             run_pcm5102a_hrtf_selftest();
             streaming = false;
@@ -274,13 +348,16 @@ static void dsp_i2s_task(void *pvParameters)
         // 4. 每 2 秒透過 CDC/UART0 輸出一次效能與緩衝區健康診斷資訊
         int64_t now_us = esp_timer_get_time();
         if ((now_us - last_stat_us) >= 2000000LL) {
+            uint32_t cur_sr = atomic_load_explicit(&s_current_sr_hz, memory_order_relaxed);
             float avg_dsp_us = (dsp_blocks > 0) ? ((float)dsp_accum_us / (float)dsp_blocks) : 0.0f;
-            float cpu_load_pct = (avg_dsp_us / 1451.25f) * 100.0f;
+            float block_budget_us = ((float)DSP_BLOCK_FRAMES / (float)cur_sr) * 1e6f;
+            float cpu_load_pct = (avg_dsp_us / block_budget_us) * 100.0f;
             uint8_t load_u8 = (cpu_load_pct > 99.0f) ? 99U : (uint8_t)cpu_load_pct;
             atomic_store_explicit(&s_ui_cpu_load_pct, load_u8, memory_order_relaxed);
 
-            ESP_LOGI(TAG, "[%s] RB:%4lu/%u | DSP:%.1fus (Core1 ~%.1f%%) | OVR:%lu UDR:%lu",
+            ESP_LOGI(TAG, "[%s %" PRIu32 "Hz] RB:%4lu/%u | DSP:%.1fus (Core1 ~%.1f%%) | OVR:%lu UDR:%lu",
                      hrtf_engine_get_bypass() ? "BYPASS" : "HRTF3D",
+                     cur_sr,
                      (unsigned long)rb_available_frames(&s_audio_rb),
                      (unsigned)RING_BUF_CAPACITY_FRAMES,
                      avg_dsp_us,
@@ -391,10 +468,11 @@ static void oled_ui_task(void *pvParameters)
     oled_status_t st;
 
     while (1) {
-        st.bypass_mode  = hrtf_engine_get_bypass();
-        st.muted        = atomic_load_explicit(&s_ui_muted, memory_order_relaxed);
-        st.volume_pct   = atomic_load_explicit(&s_ui_volume_pct, memory_order_relaxed);
-        st.cpu_load_pct = atomic_load_explicit(&s_ui_cpu_load_pct, memory_order_relaxed);
+        st.bypass_mode    = hrtf_engine_get_bypass();
+        st.muted          = atomic_load_explicit(&s_ui_muted, memory_order_relaxed);
+        st.volume_pct     = atomic_load_explicit(&s_ui_volume_pct, memory_order_relaxed);
+        st.cpu_load_pct   = atomic_load_explicit(&s_ui_cpu_load_pct, memory_order_relaxed);
+        st.sample_rate_hz = atomic_load_explicit(&s_current_sr_hz, memory_order_relaxed);
         hrtf_engine_get_and_reset_peaks(st.peaks);
 
         oled_ui_render(&st);
@@ -468,6 +546,8 @@ void app_main(void)
         .set_mute_cb       = uac_set_mute_cb,
         .set_volume_cb     = uac_set_volume_cb,
         .cb_ctx            = NULL,
+        .spk_itf_num       = 1, // ITF_NUM_AUDIO_STREAMING_SPK (CONFIG_USB_DEVICE_UAC_AS_PART 必填)
+        .mic_itf_num       = 0,
     };
     ESP_ERROR_CHECK(uac_device_init(&uac_cfg));
 
