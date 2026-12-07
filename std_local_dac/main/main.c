@@ -473,6 +473,14 @@ static void oled_ui_task(void *pvParameters)
     (void)pvParameters;
     oled_status_t st;
 
+    // 延遲 500ms 待 USB 複合裝置完成列舉與電源穩定後再初始化 OLED
+    vTaskDelay(pdMS_TO_TICKS(500));
+    if (oled_ui_init() != ESP_OK) {
+        ESP_LOGW(TAG, "OLED task exiting (init failed)");
+        vTaskDelete(NULL);
+        return;
+    }
+
     while (1) {
         st.bypass_mode    = hrtf_engine_get_bypass();
         st.muted          = atomic_load_explicit(&s_ui_muted, memory_order_relaxed);
@@ -520,31 +528,7 @@ void app_main(void)
         return;
     }
 
-    // 5. 初始化 128x64 I2C OLED (若未接上螢幕僅印出警告，不影響音訊運作)
-    if (oled_ui_init() == ESP_OK) {
-        xTaskCreatePinnedToCore(
-            oled_ui_task,
-            "oled_ui_task",
-            OLED_TASK_STACK_SIZE,
-            NULL,
-            OLED_TASK_PRIORITY,
-            NULL,
-            OLED_TASK_CORE
-        );
-    }
-
-    // 6. 在 Core 0 建立低優先權 CDC 除錯指令任務
-    xTaskCreatePinnedToCore(
-        cdc_cli_task,
-        "cdc_cli_task",
-        3072,
-        NULL,
-        2,
-        NULL,
-        0
-    );
-
-    // 7. 初始化 UAC2 USB 複合裝置 (TinyUSB 任務依 sdkconfig 固定於 Core 0)
+    // 5. 初始化 UAC2 USB 複合裝置 (優先啟動 USB 確保不因外設阻塞)
     uac_device_config_t uac_cfg = {
         .skip_tinyusb_init = false,
         .output_cb         = uac_output_cb,
@@ -556,6 +540,11 @@ void app_main(void)
         .mic_itf_num       = 0,
     };
     ESP_ERROR_CHECK(uac_device_init(&uac_cfg));
+
+    // 6. 在 Core 0 建立低優先權 CDC 除錯指令任務與 OLED 儀表板任務
+    xTaskCreatePinnedToCore(cdc_cli_task, "cdc_cli_task", 3072, NULL, 2, NULL, 0);
+    xTaskCreatePinnedToCore(oled_ui_task, "oled_ui_task", OLED_TASK_STACK_SIZE, NULL,
+                            OLED_TASK_PRIORITY, NULL, OLED_TASK_CORE);
 
     ESP_LOGI(TAG, "USB UAC2 5.1 + CDC Composite Device ready! Press 'h' in CDC console for commands.");
 }
