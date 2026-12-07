@@ -11,12 +11,13 @@ extern "C" {
 
 // OLED 儀表板顯示狀態快照 (由 Core 0 UI 任務定期填入)
 typedef struct {
-    bool     bypass_mode;                  // false = HRTF 3D, true = BYPASS
-    bool     muted;                        // 主機靜音狀態
-    uint8_t  volume_pct;                   // 音量 (0~100)
-    uint8_t  cpu_load_pct;                 // Core 1 DSP 負載百分比 (0~100)
-    uint32_t sample_rate_hz;               // 目前取樣率 (44100 或 48000)
-    float    peaks[AUDIO_IN_CHANNELS];     // 6 聲道輸入線性峰值 (0.0~1.0)
+    const char *mode_tag;                  // 4 字元模型短標籤 ("KDF+" / "SPHR" / "KRAW")，NULL 則顯示 "HRTF"
+    bool        bypass_mode;               // false = HRTF 3D, true = BYPASS
+    bool        muted;                     // 主機靜音狀態
+    uint8_t     volume_pct;                // 音量 (0~100)
+    uint8_t     cpu_load_pct;              // Core 1 DSP 負載百分比 (0~100)
+    uint32_t    sample_rate_hz;            // 目前取樣率 (44100 或 48000)
+    float       peaks[AUDIO_IN_CHANNELS];  // 6 聲道輸入線性峰值 (0.0~1.0)
 } oled_status_t;
 
 // 偵測並初始化 128x64 OLED：探測 0x3C / 0x3D，若無回應再以 SDA/SCL 交換腳位重試。

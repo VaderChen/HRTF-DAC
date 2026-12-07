@@ -36,8 +36,8 @@ Turn an **Arduino Nano ESP32 (ESP32-S3)** into a driverless **5.1-channel USB Au
   > **Current status:** the `usb_device_uac` component advertises a single 44.1 kHz rate to the host, so the 48 kHz switching code is not active yet. Bidirectional clock-drift compensation (PI-controlled 4-point cubic Hermite stereo resampling, ±5000 ppm) is built in to absorb clock mismatch between I2S/PDM output and the USB host.
 - **Dual-Core FreeRTOS Architecture:**
   - **Core 0:** TinyUSB UAC2 reception, CDC interactive CLI, 15 FPS OLED rendering (or Wi-Fi UDP TX), feeding audio frames through a C11 atomic lock-free SPSC ring buffer.
-  - **Core 1:** Dedicated real-time DSP running 10 × 128-tap `dsps_fir_f32` (ESP32-S3 `_aes3` SIMD/FPU accelerated) FIR filters, `-3 dB` LFE downmix, soft-clipping saturation protection, and I2S DMA output.
-- **128×64 I2C OLED Dashboard:** Displays mode (`HRTF3D` / `BYPASS` / `MUTE`), volume, Core 1 DSP load, and 6-channel real-time horizontal VU meters with peak-hold indicators (gracefully runs headless if no OLED is attached).
+  - **Core 1:** Dedicated real-time DSP running 10 × 128-tap `dsps_fir_f32` (ESP32-S3 `_aes3` accelerated) multi-profile HRTF convolution (**MIT KEMAR Diffuse-Field + Bass Compensation `KDF+`**, **Brown-Duda Spherical Head Model `SPHR`**, and **Raw KEMAR-DF `KRAW`**), **binaural decorrelated early-reflection room externalizer**, **120 Hz 2nd-order Butterworth subwoofer LPF**, spatial width & high-frequency tone tilt controls, soft-clipping protection, clock-drift resampling, and I2S DMA output.
+- **128×64 I2C OLED Dashboard:** Displays active HRTF profile (`KDF+` / `SPHR` / `KRAW` / `BYPS` / `MUTE`), sample rate, volume, Core 1 DSP load, and 6-channel real-time horizontal VU meters with peak-hold indicators (gracefully runs headless if no OLED is attached).
 - **Bambu Studio 3D-Printable Enclosure:** Ready-to-slice, support-free, 100% watertight [std_local_dac_enclosure_bambu.3mf](std_local_dac/hardware/enclosure/std_local_dac_enclosure_bambu.3mf) plus parametric [enclosure.scad](std_local_dac/hardware/enclosure/enclosure.scad).
 - **Lossless Wi-Fi Audio (`ext_wifi_lossless` — 🚧 WIP / Untested on Hardware):** 1.43–1.54 Mbps uncompressed stereo PCM (44.1 / 48 kHz auto-synced) over unicast UDP (`WIFI_PS_NONE` + WMM Voice QoS), paired with a PI-controlled software ASRC on the receiver. *Note: Build-verified, but not yet tested on dual physical boards.*
 
@@ -72,18 +72,28 @@ idf.py build flash
 
 **Button-free upload**: `pio run -t upload` first opens the CDC port at 1200 bps; the firmware reboots into the Arduino DFU bootloader and the upload proceeds (`std_local_dac/scripts/dfu_auto.py`). If the firmware hangs or the port is gone, **press RST once, then press it again while the onboard blue LED is lit (~0.9 s)** to enter DFU. Last resort: short `B1` to `GND` and press RST for ESP32-S3 ROM download mode, then write the app partition at `0x10000` with esptool.
 
-### USB CDC Interactive Commands (115200 bps)
-- `h`: Show command help
-- `b`: Toggle **HRTF 3D** vs. **Standard 5.1 Downmix Bypass** (instant A/B comparison)
-- `t`: Run built-in 5.1 channel + PCM5102A sine sweep self-test
-- `m`: Print live 6-channel peak levels (dBFS)
-- `l`: Cycle LFE gain (`-6 dB` / `-3 dB` / `0 dB`)
-- `i`: OLED status + I2C scan (diagnoses A4/A5 wiring when the OLED is not lit)
-- `o`: OLED blind-write test (ignores ACK to check whether the module can still display)
-- `u`: USB audio receive status (packet count, DWC2 RX FIFO, ring buffer)
-- `p`: (PDM builds only) Toggle PDM dither A (on) / B (off) to compare the noise floor by ear
-- `r`: Reset Overrun / Underrun counters
-- `d`: Reboot into Arduino DFU upload mode (same as 1200 bps touch / second RST press while the blue LED is lit)
+### USB CDC Interactive Tuning & Debug Commands (115200 bps)
+- **Real-Time HRTF Algorithm & Psychoacoustic Tuning:**
+  - `v`: Cycle HRTF algorithm profile (`0: KEMAR-DF+ Bass-Compensated` → `1: Spherical Hi-Fi Brown-Duda` → `2: KEMAR-DF Raw`)
+  - `b`: Toggle **HRTF 3D** vs. **Standard 5.1 Downmix Bypass** (instant A/B comparison)
+  - `e`: Cycle room externalization / early reflections (`Off` / `Studio -16dB` / `Cinema -12dB` / `Hall -8.5dB` to eliminate in-head localization)
+  - `w`: Cycle spatial width / crossfeed (`75% Narrow` / `100% Natural` / `125% Wide` / `150% Ultra`)
+  - `c`: Cycle Center dialogue (`FC`) level (`-3 dB` / `0 dB` / `+3 dB` / `+6 dB`)
+  - `s`: Cycle Surround (`SL/SR`) level (`-3 dB` / `0 dB` / `+3 dB` / `+6 dB`)
+  - `l`: Cycle Subwoofer (`SW`, with 120 Hz LPF) level (`Off` / `-6 dB` / `-3 dB` / `0 dB` / `+3 dB`)
+  - `k`: Cycle high-frequency tone tilt (`Neutral 0dB` / `Warm -3dB` / `Airy +3dB`)
+  - `x`: Print all current HRTF & spatial tuning parameters
+  - `0`: Reset all HRTF parameters to recommended defaults
+- **Hardware & System Diagnostics:**
+  - `h`: Show command help
+  - `t`: Run built-in 5.1 channel sine sweep self-test
+  - `m`: Print live 6-channel peak levels (dBFS)
+  - `i`: OLED status + I2C scan (diagnoses A4/A5 wiring when the OLED is not lit)
+  - `o`: OLED blind-write test (ignores ACK to check whether the module can still display)
+  - `u`: USB audio receive status, measured in/out fps, and clock-drift compensation (`corr ppm` / `lvl_f`)
+  - `p`: (PDM builds only) Toggle PDM dither A (on) / B (off) to compare the noise floor by ear
+  - `r`: Reset Overrun / Underrun counters
+  - `d`: Reboot into Arduino DFU upload mode (same as 1200 bps touch / second RST press while the blue LED is lit)
 
 ### 5.1 Test Audio
 Use the [AAC Multichannel Test Files](https://www2.iis.fraunhofer.de/AAC/multichannel.html) from Fraunhofer IIS (e.g. `ChID-BLITS-EBU-Narration.mp4`, HE-AAC 5.1 / 44.1 kHz, each channel announces its own position). Put the download in `audio/` (git-ignored, not part of the repository), switch the system output to **ESP32 5.1 HRTF Audio**, then play:
@@ -94,13 +104,13 @@ afplay audio/ChID-BLITS-EBU-Narration.mp4
 
 The OLED `FL FR FC SW SL SR` VU meters should move one by one as each channel is announced.
 
-## Importing MIT KEMAR HRIR Coefficients
+## Built-in Multi-Profile HRIRs & Custom Generation
 
-Built-in synthetic ITD/ILD placeholder HRIRs are included for immediate testing. To export real MIT KEMAR Compact WAV files (`elev0/`):
+The firmware ships with three real-time switchable 128-tap HRIR profiles generated from MIT Media Lab's **Diffuse-Field Equalized KEMAR (`diffuse.zip`)** dataset and the **Brown-Duda physical spherical-head diffraction model** via `tools/generate_hrir_profiles.py`. To regenerate from a custom KEMAR `elev0/` directory:
 
 ```bash
-python3 tools/kemar_to_header.py \
-  --kemar-dir /path/to/compact/elev0 \
+python3 tools/generate_hrir_profiles.py \
+  --kemar-dir /path/to/diffuse/elev0 \
   --out std_local_dac/main/hrir_coeffs.h
 ```
 

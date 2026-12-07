@@ -36,8 +36,8 @@
   > **現状：** `usb_device_uac` コンポーネントはホストに 44.1 kHz の単一レートのみを通知するため、48 kHz 切替コードはまだ有効ではありません。PI 制御と 4 点 cubic Hermite ステレオリサンプリングによる双方向クロックドリフト補償（±5000 ppm）を実装済みで、I2S/PDM 出力と USB ホスト間のクロック差を自動で吸収します。
 - **FreeRTOS デュアルコア分担:**
   - **Core 0:** TinyUSB UAC2 受信、CDC 対話コマンド、OLED 15 FPS 描画（または Wi-Fi UDP 送信）を担当し、C11 Atomic ロックフリー・リングバッファ経由でフレームを受け渡し。
-  - **Core 1:** 10 × 128-tap `dsps_fir_f32`（ESP32-S3 `_aes3` 最適化）HRTF 畳み込み、LFE `-3 dB` ミックス、ソフトクリッピング保護、I2S DMA 出力を専任処理。
-- **128×64 I2C OLED ダッシュボード:** モード（`HRTF3D` / `BYPASS` / `MUTE`）、音量、Core 1 CPU 負荷、およびピークホールド付き 6ch リアルタイム VU メーターを表示（OLED 未接続時も自動でヘッドレス動作）。
+  - **Core 1:** 10 × 128-tap `dsps_fir_f32`（ESP32-S3 `_aes3` 最適化）マルチプロファイル HRTF 畳み込み（**MIT KEMAR 拡散音場等化 + 低域補償 `KDF+`**、**Brown-Duda 球体頭部回折モデル `SPHR`**、**素の KEMAR-DF `KRAW`**）、**両耳非相関初期反射ルーム外在化**（頭内定位の解消）、**120 Hz 2 次 Butterworth サブウーファー LPF**、音場幅・高域トーンチルト調整、ソフトクリップ保護、クロックドリフト補償および I2S DMA 出力を専任処理。
+- **128×64 I2C OLED ダッシュボード:** 選択中の HRTF モデル（`KDF+` / `SPHR` / `KRAW` / `BYPS` / `MUTE`）、サンプリングレート、音量、Core 1 CPU 負荷、およびピークホールド付き 6ch リアルタイム VU メーターを表示（OLED 未接続時も自動でヘッドレス動作）。
 - **Bambu Studio 対応 3D プリントケース:** サポート不要・完全水密な [std_local_dac_enclosure_bambu.3mf](std_local_dac/hardware/enclosure/std_local_dac_enclosure_bambu.3mf) をそのまま Bambu Studio でスライス可能。
 - **Wi-Fi ロスレス伝送 (`ext_wifi_lossless` — 🚧 開発中・実機未テスト):** 1.43–1.54 Mbps 非圧縮ステレオ PCM（44.1 / 48 kHz 自動同期）をユニキャスト UDP で低遅延送信し、受信側の PI 制御ソフトウェア ASRC でクロックドリフトを補償します。*※ ビルド検証済みですが、2 台の実機での無線テストは未実施です。*
 
@@ -72,18 +72,28 @@ idf.py build flash
 
 **ボタン不要の書き込み**：`pio run -t upload` はまず CDC シリアルポートを 1200 bps で開閉し、ファームウェアが Arduino DFU に再起動してから書き込みます（`std_local_dac/scripts/dfu_auto.py`）。ファームウェアがハングしたりポートが見えない場合は、**RST を 1 回押し、オンボードの青色 LED が点灯している間（約 0.9 秒）にもう一度押す**と DFU に入ります。最終手段は `B1` を `GND` に短絡して RST を押し、ESP32-S3 ROM ダウンロードモードで esptool により app パーティション `0x10000` に書き込みます。
 
-### USB CDC デバッグコマンド (115200 bps)
-- `h`：コマンド一覧を表示
-- `b`：**HRTF 3D** / **標準 5.1 ダウンミックス Bypass** をリアルタイム切替（A/B 比較）
-- `t`：内蔵 5.1ch + PCM5102A セルフテスト音を再生
-- `m`：6 チャンネルのリアルタイムピークレベル（dBFS）を表示
-- `l`：LFE ゲイン切替（`-6 dB` / `-3 dB` / `0 dB`）
-- `i`：OLED 状態 + I2C スキャン（点灯しない場合は A4/A5 の配線を自動診断）
-- `o`：OLED ブラインド書き込みテスト（ACK を無視してモジュールが表示できるか確認）
-- `u`：USB オーディオ受信状態（パケット数、DWC2 RX FIFO、リングバッファ）
-- `p`：（PDM 版のみ）PDM ディザ A（オン）/ B（オフ）を切り替え、ノイズを聴き比べ
-- `r`：Overrun / Underrun カウンタをリセット
-- `d`：Arduino DFU 書き込みモードで再起動（1200 bps タッチ / 青色 LED 点灯中に RST をもう一度押すのと同じ）
+### USB CDC リアルタイム音質調整・デバッグコマンド (115200 bps)
+- **HRTF アルゴリズム・空間音響チューニング：**
+  - `v`：HRTF モデル切替（`0: KEMAR-DF+ 拡散音場+低域補償` → `1: Spherical Hi-Fi 球体頭部回折` → `2: KEMAR-DF Raw`）
+  - `b`：**HRTF 3D** / **標準 5.1 ダウンミックス Bypass** をリアルタイム切替（A/B 比較）
+  - `e`：空間外在化／初期反射レベル切替（`Off` / `Studio -16dB` / `Cinema -12dB` / `Hall -8.5dB`、頭内定位を軽減）
+  - `w`：音場幅／クロスフィード切替（`75% Narrow` / `100% Natural` / `125% Wide` / `150% Ultra`）
+  - `c`：センター音声（FC）ゲイン切替（`-3 dB` / `0 dB` / `+3 dB` / `+6 dB`）
+  - `s`：リアサラウンド（SL/SR）ゲイン切替（`-3 dB` / `0 dB` / `+3 dB` / `+6 dB`）
+  - `l`：サブウーファー（SW、120 Hz LPF 内蔵）ゲイン切替（`Off` / `-6 dB` / `-3 dB` / `0 dB` / `+3 dB`）
+  - `k`：高域トーンチルト切替（`Neutral 0dB` / `Warm -3dB` / `Airy +3dB`）
+  - `x`：現在の全 HRTF パラメータ一覧を表示
+  - `0`：全 HRTF パラメータを推奨初期値にリセット
+- **ハードウェア・システム診断：**
+  - `h`：コマンド一覧を表示
+  - `t`：内蔵 5.1ch セルフテスト音を再生
+  - `m`：6 チャンネルのリアルタイムピークレベル（dBFS）を表示
+  - `i`：OLED 状態 + I2C スキャン（点灯しない場合は A4/A5 の配線を自動診断）
+  - `o`：OLED ブラインド書き込みテスト（ACK を無視してモジュールが表示できるか確認）
+  - `u`：USB オーディオ受信状態、実測入出力 fps、クロックドリフト補償（`corr ppm` / `lvl_f`）を表示
+  - `p`：（PDM 版のみ）PDM ディザ A（オン）/ B（オフ）を切り替え、ノイズを聴き比べ
+  - `r`：Overrun / Underrun カウンタをリセット
+  - `d`：Arduino DFU 書き込みモードで再起動（1200 bps タッチ / 青色 LED 点灯中に RST をもう一度押すのと同じ）
 
 ### 5.1ch テスト音源
 Fraunhofer IIS の [AAC Multichannel Test Files](https://www2.iis.fraunhofer.de/AAC/multichannel.html)（例：`ChID-BLITS-EBU-Narration.mp4`、HE-AAC 5.1 / 44.1 kHz、各チャンネルが自身の位置を読み上げます）を推奨します。ダウンロードしたファイルは `audio/` に置いてください（`.gitignore` 済みでリポジトリには含めません）。システム出力を **ESP32 5.1 HRTF Audio** に切り替えて再生します：
@@ -94,13 +104,13 @@ afplay audio/ChID-BLITS-EBU-Narration.mp4
 
 OLED の `FL FR FC SW SL SR` VU メーターが読み上げ順に振れます。
 
-## MIT KEMAR HRIR 係数のインポート
+## 内蔵マルチプロファイル HRIR と再生成ツール
 
-初期状態では ITD/ILD 検証用の合成 HRIR を内蔵しています。MIT KEMAR Compact データセット（`elev0/`）を取り込む場合：
+MIT Media Lab 公式の **拡散音場等化済み KEMAR (`diffuse.zip`)** および **Brown-Duda 球体頭部回折モデル**から生成した 3 種類の 128-tap HRIR を標準搭載しています（`tools/generate_hrir_profiles.py` で生成）。独自の KEMAR `elev0/` ディレクトリから再生成する場合：
 
 ```bash
-python3 tools/kemar_to_header.py \
-  --kemar-dir /path/to/compact/elev0 \
+python3 tools/generate_hrir_profiles.py \
+  --kemar-dir /path/to/diffuse/elev0 \
   --out std_local_dac/main/hrir_coeffs.h
 ```
 

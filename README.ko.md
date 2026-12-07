@@ -36,8 +36,8 @@
   > **현재 상태:** `usb_device_uac` 컴포넌트가 호스트에 44.1 kHz 단일 샘플레이트만 보고하므로 48 kHz 전환 코드는 아직 동작하지 않습니다. PI 제어 기반 4점 cubic Hermite 스테레오 리샘플링 양방향 클록 드리프트 보정(±5000 ppm)이 내장되어 I2S/PDM 출력과 USB 호스트 간의 클록 편차를 자동으로 흡수합니다.
 - **FreeRTOS 듀얼 코어 분산 처리:**
   - **Core 0:** TinyUSB UAC2 수신, CDC 대화형 명령, OLED 15 FPS 갱신(또는 Wi-Fi UDP 송신)을 담당하며 C11 Atomic 락프리 링 버퍼로 오디오 프레임을 전달합니다.
-  - **Core 1:** 10 × 128-tap `dsps_fir_f32`(ESP32-S3 `_aes3` 가속) HRTF 컨볼루션, LFE `-3 dB` 믹싱, 소프트 클리핑 보호 및 I2S DMA 출력을 전담합니다.
-- **128×64 I2C OLED 실시간 대시보드:** 동작 모드(`HRTF3D` / `BYPASS` / `MUTE`), 볼륨, Core 1 CPU 부하 및 피크 홀드 기능이 포함된 6채널 수평 VU 미터를 표시합니다(OLED 미연결 시에도 자동으로 정상 동작).
+  - **Core 1:** 10 × 128-tap `dsps_fir_f32`(ESP32-S3 `_aes3` 가속) 멀티 프로파일 HRTF 컨볼루션(**MIT KEMAR 확산 음장 등화 + 저역 보정 `KDF+`**, **Brown-Duda 구체 두부 회절 모델 `SPHR`**, **원본 KEMAR-DF `KRAW`**), **양귀 비상관 초기 반사 공간 외재화**(두내 정위 해소), **120 Hz 2차 Butterworth 서브우퍼 LPF**, 음장 폭·고역 톤 틸트 조정, 소프트 클리핑 보호, 클록 드리프트 보정 및 I2S DMA 출력을 전담합니다.
+- **128×64 I2C OLED 실시간 대시보드:** 현재 HRTF 모델(`KDF+` / `SPHR` / `KRAW` / `BYPS` / `MUTE`), 샘플레이트, 볼륨, Core 1 CPU 부하 및 피크 홀드 기능이 포함된 6채널 수평 VU 미터를 표시합니다(OLED 미연결 시에도 자동으로 정상 동작).
 - **Bambu Studio 3D 프린팅 케이스:** 서포트 없이 바로 출력 가능한 100% 수밀 [std_local_dac_enclosure_bambu.3mf](std_local_dac/hardware/enclosure/std_local_dac_enclosure_bambu.3mf) 파일과 OpenSCAD 원본을 제공합니다.
 - **Wi-Fi 무손실 전송(`ext_wifi_lossless` — 🚧 개발 중 / 실기 미테스트):** 1.43–1.54 Mbps 무압축 스테레오 PCM(44.1 / 48 kHz 자동 동기화)을 유니캐스트 UDP로 저지연 전송하며, 수신단의 PI 제어 소프트웨어 ASRC로 클럭 드리프트를 보정합니다. *참고: 빌드 검증은 완료되었으나 듀얼 보드 실기 테스트는 아직 진행되지 않았습니다.*
 
@@ -72,18 +72,28 @@ idf.py build flash
 
 **버튼 없이 업로드**: `pio run -t upload`는 먼저 CDC 시리얼 포트를 1200 bps로 열었다 닫아 펌웨어를 Arduino DFU로 재부팅시킨 뒤 업로드합니다(`std_local_dac/scripts/dfu_auto.py`). 펌웨어가 멈추거나 포트가 보이지 않으면 **RST를 한 번 누른 뒤 보드의 파란 LED가 켜져 있는 동안(약 0.9초) 한 번 더** 눌러 DFU로 진입합니다. 최후의 수단으로 `B1`을 `GND`에 단락하고 RST를 눌러 ESP32-S3 ROM 다운로드 모드에서 esptool로 app 파티션 `0x10000`에 기록합니다.
 
-### USB CDC 디버그 명령어 (115200 bps)
-- `h`: 명령어 도움말 표시
-- `b`: **HRTF 3D** / **표준 5.1 다운믹스 Bypass** 실시간 전환 (A/B 비교)
-- `t`: 내장 5.1채널 + PCM5102A 자체 테스트음 재생
-- `m`: 6채널 실시간 피크 레벨(dBFS) 출력
-- `l`: LFE 게인 순환 (`-6 dB` / `-3 dB` / `0 dB`)
-- `i`: OLED 상태 + I2C 스캔 (점등되지 않으면 A4/A5 배선 자동 진단)
-- `o`: OLED 블라인드 쓰기 테스트 (ACK를 무시하고 모듈이 표시 가능한지 확인)
-- `u`: USB 오디오 수신 상태 (패킷 수, DWC2 RX FIFO, 링 버퍼)
-- `p`: (PDM 빌드 전용) PDM 디더 A(켜짐) / B(꺼짐) 전환, 귀로 노이즈 비교
-- `r`: Overrun / Underrun 카운터 초기화
-- `d`: Arduino DFU 업로드 모드로 재부팅(1200 bps 터치 / 파란 LED가 켜졌을 때 RST 한 번 더 누르기와 동일)
+### USB CDC 실시간 튜닝 및 디버그 명령어 (115200 bps)
+- **HRTF 알고리즘 및 공간 음향 실시간 튜닝:**
+  - `v`: HRTF 알고리즘 모델 전환 (`0: KEMAR-DF+ 확산 음장+저역 보정` → `1: Spherical Hi-Fi 구체 회절` → `2: KEMAR-DF Raw`)
+  - `b`: **HRTF 3D** / **표준 5.1 다운믹스 Bypass** 실시간 전환 (A/B 비교)
+  - `e`: 공간 외재화 / 초기 룸 반사 전환 (`Off` / `Studio -16dB` / `Cinema -12dB` / `Hall -8.5dB`, 두내 정위 완화)
+  - `w`: 공간 폭 / 크로스피드 전환 (`75% Narrow` / `100% Natural` / `125% Wide` / `150% Ultra`)
+  - `c`: 센터 대사(`FC`) 게인 전환 (`-3 dB` / `0 dB` / `+3 dB` / `+6 dB`)
+  - `s`: 리어 서라운드(`SL/SR`) 게인 전환 (`-3 dB` / `0 dB` / `+3 dB` / `+6 dB`)
+  - `l`: 서브우퍼(`SW`, 120 Hz LPF 내장) 게인 전환 (`Off` / `-6 dB` / `-3 dB` / `0 dB` / `+3 dB`)
+  - `k`: 고역 톤 틸트 전환 (`Neutral 0dB` / `Warm -3dB` / `Airy +3dB`)
+  - `x`: 현재 모든 HRTF 및 튜닝 파라미터 상태 출력
+  - `0`: 모든 HRTF 파라미터를 권장 기본값으로 초기화
+- **하드웨어 및 시스템 진단:**
+  - `h`: 명령어 도움말 표시
+  - `t`: 내장 5.1채널 자체 테스트음 재생
+  - `m`: 6채널 실시간 피크 레벨(dBFS) 출력
+  - `i`: OLED 상태 + I2C 스캔 (점등되지 않으면 A4/A5 배선 자동 진단)
+  - `o`: OLED 블라인드 쓰기 테스트 (ACK를 무시하고 모듈이 표시 가능한지 확인)
+  - `u`: USB 오디오 수신 상태, 실측 입출력 fps, 클록 드리프트 보정(`corr ppm` / `lvl_f`) 출력
+  - `p`: (PDM 빌드 전용) PDM 디더 A(켜짐) / B(꺼짐) 전환, 귀로 노이즈 비교
+  - `r`: Overrun / Underrun 카운터 초기화
+  - `d`: Arduino DFU 업로드 모드로 재부팅(1200 bps 터치 / 파란 LED가 켜졌을 때 RST 한 번 더 누르기와 동일)
 
 ### 5.1 채널 테스트 음원
 Fraunhofer IIS의 [AAC Multichannel Test Files](https://www2.iis.fraunhofer.de/AAC/multichannel.html)(예: `ChID-BLITS-EBU-Narration.mp4`, HE-AAC 5.1 / 44.1 kHz, 각 채널이 자신의 위치를 읽어 줍니다)을 권장합니다. 다운로드한 파일은 `audio/`에 두세요(`.gitignore`에 등록되어 저장소에 포함되지 않습니다). 시스템 출력을 **ESP32 5.1 HRTF Audio**로 전환한 뒤 재생합니다:
@@ -94,13 +104,13 @@ afplay audio/ChID-BLITS-EBU-Narration.mp4
 
 OLED의 `FL FR FC SW SL SR` VU 미터가 읽는 순서대로 움직입니다.
 
-## MIT KEMAR 실제 HRIR 계수 가져오기
+## 내장 멀티 프로파일 HRIR 및 재생성 도구
 
-기본 내장된 합성 ITD/ILD 테스트 계수 대신 MIT KEMAR Compact 데이터셋(`elev0/`)을 변환하려면:
+MIT Media Lab 공식 **확산 음장 등화 KEMAR(`diffuse.zip`)** 데이터셋과 **Brown-Duda 물리 구체 두부 회절 모델**로 생성한 3종의 128-tap HRIR이 기본 내장되어 있습니다(`tools/generate_hrir_profiles.py`로 생성). 사용자 정의 KEMAR `elev0/` 디렉터리에서 다시 생성하려면:
 
 ```bash
-python3 tools/kemar_to_header.py \
-  --kemar-dir /path/to/compact/elev0 \
+python3 tools/generate_hrir_profiles.py \
+  --kemar-dir /path/to/diffuse/elev0 \
   --out std_local_dac/main/hrir_coeffs.h
 ```
 

@@ -54,6 +54,7 @@ typedef struct {
 static const glyph_5x7_t s_font[] = {
     {' ', {0x00, 0x00, 0x00, 0x00, 0x00}},
     {'%', {0x23, 0x13, 0x08, 0x64, 0x62}},
+    {'+', {0x08, 0x08, 0x3E, 0x08, 0x08}},
     {':', {0x00, 0x36, 0x36, 0x00, 0x00}},
     {'-', {0x08, 0x08, 0x08, 0x08, 0x08}},
     {'0', {0x3E, 0x51, 0x49, 0x45, 0x3E}},
@@ -542,7 +543,8 @@ void oled_ui_render(const oled_status_t *st)
     memset(s_fb, 0, sizeof(s_fb));
 
     // --- 頂部狀態列 (y = 0..7) ---
-    const char *mode_str = st->muted ? "MUTE" : (st->bypass_mode ? "BYPS" : "HRTF");
+    const char *hrtf_tag = (st->mode_tag && st->mode_tag[0]) ? st->mode_tag : "HRTF";
+    const char *mode_str = st->muted ? "MUTE" : (st->bypass_mode ? "BYPS" : hrtf_tag);
     const char *sr_str   = (st->sample_rate_hz >= 48000U) ? "48K" : "44K";
     char header[24];
     snprintf(header, sizeof(header), "%-4s %3s V:%3u C:%2u%%",

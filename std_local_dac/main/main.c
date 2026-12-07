@@ -582,7 +582,7 @@ static void dsp_i2s_task(void *pvParameters)
             atomic_store_explicit(&s_ui_cpu_load_pct, load_u8, memory_order_relaxed);
 
             ESP_LOGI(TAG, "[%s %" PRIu32 "Hz] RB:%4lu/%u (lvl_f:%.0f corr:%+.0fppm) | DSP:%.1fus (Core1 ~%.1f%%) | OVR:%lu UDR:%lu",
-                     hrtf_engine_get_bypass() ? "BYPASS" : "HRTF3D",
+                     hrtf_engine_get_bypass() ? "BYPASS" : hrtf_profile_short_tag(hrtf_engine_get_profile()),
                      cur_sr,
                      (unsigned long)rb_available_frames(&s_audio_rb),
                      (unsigned)RING_BUF_CAPACITY_FRAMES,
@@ -743,22 +743,56 @@ static void double_tap_check(void)
     }
 }
 
+static void print_hrtf_params_status(void)
+{
+    hrtf_params_t p;
+    hrtf_engine_get_params(&p);
+    float fc_db   = (p.center_gain > 1e-4f)   ? (20.0f * log10f(p.center_gain))   : -96.0f;
+    float surr_db = (p.surround_gain > 1e-4f) ? (20.0f * log10f(p.surround_gain)) : -96.0f;
+    float lfe_db  = (p.lfe_gain > 1e-4f)      ? (20.0f * log10f(p.lfe_gain))      : -96.0f;
+
+    ESP_LOGI(TAG, "=== Current HRTF & Spatial Audio Parameters ===");
+    ESP_LOGI(TAG, "  Mode / Profile [v/b] : %s%s",
+             p.bypass ? "BYPASS (Standard 5.1 Downmix) | Selected: " : "",
+             hrtf_profile_name(p.profile));
+    ESP_LOGI(TAG, "  Room External  [e]   : %s", hrtf_room_name(p.room));
+    ESP_LOGI(TAG, "  Spatial Width  [w]   : %.0f%%", p.stereo_width * 100.0f);
+    ESP_LOGI(TAG, "  Center (FC)    [c]   : %+.1f dB (x%.2f)", fc_db, p.center_gain);
+    ESP_LOGI(TAG, "  Surround SL/SR [s]   : %+.1f dB (x%.2f)", surr_db, p.surround_gain);
+    if (p.lfe_gain <= 1e-4f) {
+        ESP_LOGI(TAG, "  Subwoofer (SW) [l]   : Off (120Hz LPF)");
+    } else {
+        ESP_LOGI(TAG, "  Subwoofer (SW) [l]   : %+.1f dB (x%.2f, 120Hz LPF)", lfe_db, p.lfe_gain);
+    }
+    ESP_LOGI(TAG, "  Tone Tilt      [k]   : %s", hrtf_tone_name(p.tone));
+}
+
 static void print_cli_help(void)
 {
-    ESP_LOGI(TAG, "=== CDC Debug Commands ===");
+    ESP_LOGI(TAG, "=== CDC Debug & HRTF Tuning Commands ===");
     ESP_LOGI(TAG, "  [h] 顯示本說明");
-    ESP_LOGI(TAG, "  [b] 切換 HRTF 3D / 傳統 5.1 降混 Bypass (即時 A/B 對比)");
-    ESP_LOGI(TAG, "  [t] 執行 5.1 聲道 + PCM5102A 內建自檢音");
+    ESP_LOGI(TAG, "  --- HRTF 演算法與聽感調校 ---");
+    ESP_LOGI(TAG, "  [v] 切換 HRTF 演算法模型 (KEMAR-DF+ / Spherical Hi-Fi / KEMAR-Raw)");
+    ESP_LOGI(TAG, "  [b] 切換 HRTF 3D / 傳統 5.1 降混 Bypass (即時 A/B 盲測)");
+    ESP_LOGI(TAG, "  [e] 切換空間外化／早期房間反射 (Off / Studio / Cinema / Hall)");
+    ESP_LOGI(TAG, "  [w] 切換音場寬度／Crossfeed (75%% Narrow / 100%% Natural / 125%% Wide / 150%% Ultra)");
+    ESP_LOGI(TAG, "  [c] 切換中置人聲 FC 增益 (-3dB / 0dB / +3dB / +6dB)");
+    ESP_LOGI(TAG, "  [s] 切換後環繞 SL/SR 增益 (-3dB / 0dB / +3dB / +6dB)");
+    ESP_LOGI(TAG, "  [l] 切換重低音 SW 增益 (Off / -6dB / -3dB / 0dB / +3dB，含 120Hz 低通)");
+    ESP_LOGI(TAG, "  [k] 切換高頻音色傾斜 (Neutral 0dB / Warm -3dB / Airy +3dB)");
+    ESP_LOGI(TAG, "  [x] 顯示目前所有 HRTF 參數狀態");
+    ESP_LOGI(TAG, "  [0] 一鍵還原所有 HRTF 參數至預設最佳值");
+    ESP_LOGI(TAG, "  --- 硬體與系統診斷 ---");
+    ESP_LOGI(TAG, "  [t] 執行 5.1 聲道內建自檢掃描音");
     ESP_LOGI(TAG, "  [m] 顯示 6 聲道輸入即時峰值電平 (dBFS)");
-    ESP_LOGI(TAG, "  [l] 循環切換 LFE 增益 (-6dB / -3dB / 0dB)");
-    ESP_LOGI(TAG, "  [i] OLED 狀態 + I2C 掃描 (未點亮時自動診斷 A4/A5 接線)");
-    ESP_LOGI(TAG, "  [o] OLED 盲寫測試 (忽略 ACK，檢查模組是否仍能顯示)");
-    ESP_LOGI(TAG, "  [u] USB 音訊接收狀態 (封包計數、RX FIFO、環形緩衝)");
+    ESP_LOGI(TAG, "  [i] OLED 狀態 + I2C 掃描");
+    ESP_LOGI(TAG, "  [o] OLED 盲寫測試");
+    ESP_LOGI(TAG, "  [u] USB 音訊接收、速率與時脈漂移補償狀態");
 #if AUDIO_OUT_PDM
-    ESP_LOGI(TAG, "  [p] 切換 PDM 抖動 A (開) / B (關) (用耳朵比較底噪)");
+    ESP_LOGI(TAG, "  [p] 切換 PDM 抖動 A (開) / B (關)");
 #endif
     ESP_LOGI(TAG, "  [r] 重置 Overrun / Underrun 計數器");
-    ESP_LOGI(TAG, "  [d] 重新開機進入 Arduino DFU 燒錄模式 (也可 1200 bps 開啟序列埠，或按 RST 後趁藍燈亮再按一次)");
+    ESP_LOGI(TAG, "  [d] 重新開機進入 Arduino DFU 燒錄模式");
 }
 
 static void print_usb_audio_status(void)
@@ -820,9 +854,19 @@ static float linear_to_dbfs(float v)
 static void cdc_cli_task(void *pvParameters)
 {
     (void)pvParameters;
-    static const float lfe_presets[3] = { 0.5012f, 0.7079f, 1.0000f }; // -6, -3, 0 dB
-    static const char *lfe_labels[3]  = { "-6 dB", "-3 dB", "0 dB" };
-    uint8_t lfe_idx = 1; // 預設 -3 dB
+    static const float lfe_presets[5]  = { 0.0f, 0.5012f, 0.7079f, 1.0000f, 1.4125f };
+    static const char *lfe_labels[5]   = { "Off", "-6 dB", "-3 dB", "0 dB", "+3 dB" };
+
+    static const float trim_presets[4] = { 0.7079f, 1.0000f, 1.4125f, 1.9953f };
+    static const char *trim_labels[4]  = { "-3 dB", "0 dB", "+3 dB", "+6 dB" };
+
+    static const float width_presets[4] = { 0.75f, 1.00f, 1.25f, 1.50f };
+    static const char *width_labels[4]  = { "75% (Narrow / Crossfeed)", "100% (Natural)", "125% (Wide)", "150% (Ultra Wide)" };
+
+    uint8_t lfe_idx   = 2; // 預設 -3 dB
+    uint8_t fc_idx    = 1; // 預設  0 dB
+    uint8_t surr_idx  = 1; // 預設  0 dB
+    uint8_t width_idx = 1; // 預設 100%
 
     while (1) {
         if (atomic_exchange(&s_dfu_reboot_req, false)) {
@@ -837,14 +881,85 @@ static void cdc_cli_task(void *pvParameters)
                     print_cli_help();
                     break;
 
+                case 'v':
+                case 'V': {
+                    hrtf_profile_t next_p = (hrtf_profile_t)((hrtf_engine_get_profile() + 1U) % HRTF_PROFILE_MAX);
+                    hrtf_engine_set_profile(next_p);
+                    if (hrtf_engine_get_bypass()) {
+                        hrtf_engine_set_bypass(false);
+                    }
+                    ESP_LOGI(TAG, "HRTF Profile -> [%u] %s", (unsigned)next_p, hrtf_profile_name(next_p));
+                    break;
+                }
+
                 case 'b':
                 case 'B': {
                     bool next = !hrtf_engine_get_bypass();
                     hrtf_engine_set_bypass(next);
                     ESP_LOGI(TAG, "Mode switched -> %s",
-                             next ? "BYPASS (Standard 5.1 Downmix)" : "HRTF 3D Binaural");
+                             next ? "BYPASS (Standard 5.1 Downmix)"
+                                  : hrtf_profile_name(hrtf_engine_get_profile()));
                     break;
                 }
+
+                case 'e':
+                case 'E': {
+                    hrtf_room_t next_r = (hrtf_room_t)((hrtf_engine_get_room() + 1U) % HRTF_ROOM_MAX);
+                    hrtf_engine_set_room(next_r);
+                    ESP_LOGI(TAG, "Room Externalization -> %s", hrtf_room_name(next_r));
+                    break;
+                }
+
+                case 'w':
+                case 'W':
+                    width_idx = (width_idx + 1U) % 4U;
+                    hrtf_engine_set_width(width_presets[width_idx]);
+                    ESP_LOGI(TAG, "Spatial Width -> %s", width_labels[width_idx]);
+                    break;
+
+                case 'c':
+                case 'C':
+                    fc_idx = (fc_idx + 1U) % 4U;
+                    hrtf_engine_set_center_gain(trim_presets[fc_idx]);
+                    ESP_LOGI(TAG, "Center (FC) Level -> %s (x%.2f)", trim_labels[fc_idx], trim_presets[fc_idx]);
+                    break;
+
+                case 's':
+                case 'S':
+                    surr_idx = (surr_idx + 1U) % 4U;
+                    hrtf_engine_set_surround_gain(trim_presets[surr_idx]);
+                    ESP_LOGI(TAG, "Surround (SL/SR) Level -> %s (x%.2f)", trim_labels[surr_idx], trim_presets[surr_idx]);
+                    break;
+
+                case 'l':
+                case 'L':
+                    lfe_idx = (lfe_idx + 1U) % 5U;
+                    hrtf_engine_set_lfe_gain(lfe_presets[lfe_idx]);
+                    ESP_LOGI(TAG, "Subwoofer (SW) Level -> %s (120Hz LPF)", lfe_labels[lfe_idx]);
+                    break;
+
+                case 'k':
+                case 'K': {
+                    hrtf_tone_t next_t = (hrtf_tone_t)((hrtf_engine_get_tone() + 1U) % HRTF_TONE_MAX);
+                    hrtf_engine_set_tone(next_t);
+                    ESP_LOGI(TAG, "Tone Tilt -> %s", hrtf_tone_name(next_t));
+                    break;
+                }
+
+                case 'x':
+                case 'X':
+                    print_hrtf_params_status();
+                    break;
+
+                case '0':
+                    hrtf_engine_reset_defaults();
+                    lfe_idx   = 2;
+                    fc_idx    = 1;
+                    surr_idx  = 1;
+                    width_idx = 1;
+                    ESP_LOGI(TAG, "All HRTF parameters reset to recommended defaults.");
+                    print_hrtf_params_status();
+                    break;
 
                 case 't':
                 case 'T':
@@ -855,7 +970,7 @@ static void cdc_cli_task(void *pvParameters)
                 case 'M': {
                     float peaks[AUDIO_IN_CHANNELS];
                     hrtf_engine_get_and_reset_peaks(peaks);
-                    ESP_LOGI(TAG, "5.1 Peaks (dBFS) | FL:%5.1f FR:%5.1f FC:%5.1f LFE:%5.1f SL:%5.1f SR:%5.1f",
+                    ESP_LOGI(TAG, "5.1 Peaks (dBFS) | FL:%5.1f FR:%5.1f FC:%5.1f SW:%5.1f SL:%5.1f SR:%5.1f",
                              linear_to_dbfs(peaks[AUDIO_CH_FL]),
                              linear_to_dbfs(peaks[AUDIO_CH_FR]),
                              linear_to_dbfs(peaks[AUDIO_CH_FC]),
@@ -864,13 +979,6 @@ static void cdc_cli_task(void *pvParameters)
                              linear_to_dbfs(peaks[AUDIO_CH_SR]));
                     break;
                 }
-
-                case 'l':
-                case 'L':
-                    lfe_idx = (lfe_idx + 1U) % 3U;
-                    hrtf_engine_set_lfe_gain(lfe_presets[lfe_idx]);
-                    ESP_LOGI(TAG, "LFE Gain -> %s (%.4f)", lfe_labels[lfe_idx], lfe_presets[lfe_idx]);
-                    break;
 
                 case 'i':
                 case 'I':
@@ -933,6 +1041,7 @@ static void oled_ui_task(void *pvParameters)
             continue;
         }
 
+        st.mode_tag       = hrtf_profile_short_tag(hrtf_engine_get_profile());
         st.bypass_mode    = hrtf_engine_get_bypass();
         st.muted          = atomic_load_explicit(&s_ui_muted, memory_order_relaxed);
         st.volume_pct     = atomic_load_explicit(&s_ui_volume_pct, memory_order_relaxed);
