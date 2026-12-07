@@ -182,19 +182,23 @@ esp_err_t oled_ui_init(void)
     vTaskDelay(pdMS_TO_TICKS(120));
 
     // 自動探測常見 I2C 位址 0x3C 與 0x3D
+    // 注意：部分市售 SSD1306/SH1106 副廠模組的 ACK 腳位未拉低或對 0-byte probe 不回應，
+    // 如同 Arduino Adafruit_SSD1306 的做法，即使 probe 未收到 ACK 仍強制以 0x3C + disable_ack_check 驅動！
     static const uint8_t candidate_addrs[2] = { OLED_I2C_ADDR, (OLED_I2C_ADDR == 0x3C) ? 0x3D : 0x3C };
     uint8_t found_addr = 0;
+    bool ack_detected = false;
     for (size_t i = 0; i < 2; i++) {
         if (i2c_master_probe(s_i2c_bus, candidate_addrs[i], 150) == ESP_OK) {
             found_addr = candidate_addrs[i];
+            ack_detected = true;
             break;
         }
     }
 
-    if (found_addr == 0) {
-        ESP_LOGW(TAG, "OLED not found at 0x3C/0x3D (SDA=GPIO%d/A4, SCL=GPIO%d/A5), running headless",
-                 OLED_I2C_SDA_PIN, OLED_I2C_SCL_PIN);
-        return ESP_ERR_NOT_FOUND;
+    if (!ack_detected) {
+        found_addr = OLED_I2C_ADDR;
+        ESP_LOGW(TAG, "No I2C ACK at 0x3C/0x3D; forcing blind-write mode (disable_ack_check=1) at 0x%02X",
+                 found_addr);
     }
     s_oled_addr = found_addr;
 
@@ -202,6 +206,9 @@ esp_err_t oled_ui_init(void)
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address  = s_oled_addr,
         .scl_speed_hz    = OLED_I2C_FREQ_HZ,
+        .flags = {
+            .disable_ack_check = ack_detected ? 0 : 1,
+        },
     };
     ESP_ERROR_CHECK(i2c_master_bus_add_device(s_i2c_bus, &dev_cfg, &s_oled_dev));
 
