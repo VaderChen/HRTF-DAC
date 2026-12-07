@@ -13,7 +13,7 @@ extern "C" {
 // 初始化 10 組 128-tap esp-dsp FIR 濾波器 (FL, FR, FC, SL, SR -> Left / Right)
 esp_err_t hrtf_engine_init(void);
 
-// 更新 UAC2 主機端傳來的主音量 (0 ~ 100) 與靜音狀態
+// 更新 UAC2 主機端傳來的主音量 (0 ~ 100，對應 -50 ~ 0 dB，0 = 靜音) 與靜音狀態
 void hrtf_engine_set_volume(uint32_t volume_percent);
 void hrtf_engine_set_mute(bool mute);
 

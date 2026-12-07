@@ -6,7 +6,9 @@
 #include <math.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "driver/i2c_master.h"
+#include "driver/gpio.h"
 #include "esp_log.h"
 
 static const char *TAG = "OLED_UI";
@@ -15,10 +17,23 @@ static const char *TAG = "OLED_UI";
 #define OLED_H      64
 #define OLED_PAGES  (OLED_H / 8)
 
+// 連續 flush 失敗次數達此值即判定 OLED 已斷線，交由 UI 任務重新偵測
+#define OLED_FLUSH_FAIL_LIMIT   3
+
 static i2c_master_bus_handle_t s_i2c_bus = NULL;
 static i2c_master_dev_handle_t s_oled_dev = NULL;
+static SemaphoreHandle_t s_lock = NULL;      // 保護 I2C 匯流排 (UI 任務 render 與 CDC 'i' 掃描互斥)
 static bool    s_oled_ready = false;
 static uint8_t s_oled_addr  = 0;
+static bool    s_pins_swapped = false;        // true = 偵測到 SDA/SCL 接反並已自動交換
+static uint8_t s_flush_fail_cnt = 0;
+
+// 最近一次腳位外部上拉偵測結果 (OLED 模組板載上拉 + 已上電 -> true)
+static bool    s_sda_pullup = false;
+static bool    s_scl_pullup = false;
+static bool    s_diag_logged = false;
+static bool    s_last_sda_pullup = false;
+static bool    s_last_scl_pullup = false;
 
 // 1 KB 單色幀緩衝區 (8 pages x 128 columns)
 static uint8_t s_fb[OLED_PAGES][OLED_W];
@@ -67,6 +82,7 @@ static const glyph_5x7_t s_font[] = {
     {'T', {0x01, 0x01, 0x7F, 0x01, 0x01}},
     {'U', {0x3F, 0x40, 0x40, 0x40, 0x3F}},
     {'V', {0x1F, 0x20, 0x40, 0x20, 0x1F}},
+    {'W', {0x3F, 0x40, 0x38, 0x40, 0x3F}},
     {'Y', {0x07, 0x08, 0x70, 0x08, 0x07}},
 };
 
@@ -162,113 +178,344 @@ static esp_err_t oled_flush(void)
     return ESP_OK;
 }
 
-esp_err_t oled_ui_init(void)
+// 標準 SSD1306 / SH1106 128x64 初始化序列
+static const uint8_t s_init_seq[] = {
+    0xAE,       // Display OFF
+    0xD5, 0x80, // Clock Divide Ratio
+    0xA8, 0x3F, // Multiplex Ratio = 64
+    0xD3, 0x00, // Display Offset = 0
+    0x40,       // Start Line = 0
+    0x8D, 0x14, // Enable Charge Pump (SSD1306)
+    0x20, 0x02, // Page Addressing Mode (同時相容 SSD1306 與 SH1106)
+    0xA1,       // Segment Re-map (左右正常)
+    0xC8,       // COM Output Scan Direction (上下正常)
+    0xDA, 0x12, // COM Pins Hardware Config (128x64)
+    0x81, 0xFF, // Max Contrast
+    0xD9, 0xF1, // Pre-charge Period
+    0xDB, 0x40, // VCOMH Deselect Level
+    0xA4,       // Entire Display ON (resume RAM)
+    0xA6,       // Normal Display (non-inverted)
+    0xAF,       // Display ON
+};
+
+static esp_err_t oled_send_init_seq(void)
+{
+    for (size_t i = 0; i < sizeof(s_init_seq); i++) {
+        esp_err_t err = oled_send_cmd(s_init_seq[i]);
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
+    return ESP_OK;
+}
+
+// =============================================================================
+// I2C 匯流排建立 / 釋放與接線診斷
+// =============================================================================
+static void oled_bus_teardown(void)
+{
+    if (s_oled_dev) {
+        i2c_master_bus_rm_device(s_oled_dev);
+        s_oled_dev = NULL;
+    }
+    if (s_i2c_bus) {
+        i2c_del_master_bus(s_i2c_bus);
+        s_i2c_bus = NULL;
+    }
+    s_oled_ready = false;
+}
+
+static esp_err_t oled_bus_create(gpio_num_t sda, gpio_num_t scl)
 {
     i2c_master_bus_config_t bus_cfg = {
         .clk_source = I2C_CLK_SRC_DEFAULT,
         .i2c_port   = OLED_I2C_PORT,
-        .scl_io_num = OLED_I2C_SCL_PIN,
-        .sda_io_num = OLED_I2C_SDA_PIN,
+        .scl_io_num = scl,
+        .sda_io_num = sda,
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,
     };
-    esp_err_t err = i2c_new_master_bus(&bus_cfg, &s_i2c_bus);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "I2C bus init failed (%s), OLED disabled", esp_err_to_name(err));
-        return err;
+    return i2c_new_master_bus(&bus_cfg, &s_i2c_bus);
+}
+
+// 以 ESP32-S3 內部下拉 (~45 kΩ) 偵測腳位上是否存在外部上拉：
+//   OLED 模組板載 4.7k~10k 上拉且模組已上電 -> 讀到 High
+//   未接線 / 模組未上電 / 模組本身無上拉電阻 -> 讀到 Low
+// 必須在 I2C 匯流排釋放後呼叫 (不使用 gpio_config 以免舊版 IDF 每次都印 INFO 日誌)
+static bool oled_line_has_ext_pullup(gpio_num_t pin)
+{
+    gpio_reset_pin(pin);
+    gpio_set_direction(pin, GPIO_MODE_INPUT);
+    gpio_pullup_dis(pin);
+    gpio_pulldown_en(pin);
+    vTaskDelay(pdMS_TO_TICKS(2));
+    int level = gpio_get_level(pin);
+    gpio_pulldown_dis(pin);
+    gpio_pullup_en(pin);
+    return level != 0;
+}
+
+static void oled_sense_pullups(void)
+{
+    s_sda_pullup = oled_line_has_ext_pullup(OLED_I2C_SDA_PIN);
+    s_scl_pullup = oled_line_has_ext_pullup(OLED_I2C_SCL_PIN);
+}
+
+// 在指定腳位建立匯流排並探測 0x3C / 0x3D；找到時保留匯流排，否則釋放
+static bool oled_probe_on_pins(gpio_num_t sda, gpio_num_t scl, uint8_t *out_addr)
+{
+    if (oled_bus_create(sda, scl) != ESP_OK) {
+        return false;
     }
-
-    // 等待 OLED 模組上電完成內部復位 (避免剛通電時 NACK)
-    vTaskDelay(pdMS_TO_TICKS(120));
-
-    // 自動探測常見 I2C 位址 0x3C 與 0x3D
-    // 注意：部分市售 SSD1306/SH1106 副廠模組的 ACK 腳位未拉低或對 0-byte probe 不回應，
-    // 如同 Arduino Adafruit_SSD1306 的做法，即使 probe 未收到 ACK 仍強制以 0x3C + disable_ack_check 驅動！
-    static const uint8_t candidate_addrs[2] = { OLED_I2C_ADDR, (OLED_I2C_ADDR == 0x3C) ? 0x3D : 0x3C };
-    uint8_t found_addr = 0;
-    bool ack_detected = false;
+    const uint8_t addrs[2] = { OLED_I2C_ADDR, (OLED_I2C_ADDR == 0x3C) ? 0x3D : 0x3C };
     for (size_t i = 0; i < 2; i++) {
-        if (i2c_master_probe(s_i2c_bus, candidate_addrs[i], 150) == ESP_OK) {
-            found_addr = candidate_addrs[i];
-            ack_detected = true;
-            break;
+        if (i2c_master_probe(s_i2c_bus, addrs[i], 50) == ESP_OK) {
+            *out_addr = addrs[i];
+            return true;
         }
     }
+    oled_bus_teardown();
+    return false;
+}
 
-    if (!ack_detected) {
-        found_addr = OLED_I2C_ADDR;
-        ESP_LOGW(TAG, "No I2C ACK at 0x3C/0x3D; forcing blind-write mode (disable_ack_check=1) at 0x%02X",
-                 found_addr);
+// 依據上拉偵測結果推斷最可能的接線問題
+static void oled_log_wiring_hint(void)
+{
+    if (s_sda_pullup && s_scl_pullup) {
+        ESP_LOGW(TAG, "  A4 & A5 both see an external pull-up (module wired + powered), but nothing ACKs at 0x3C/0x3D.");
+        ESP_LOGW(TAG, "  -> Module never ACKs (SDA-OUT not bonded), is damaged, or is SPI-only. Press 'o' for a blind-write test.");
+    } else if (s_sda_pullup != s_scl_pullup) {
+        ESP_LOGW(TAG, "  Only %s sees an external pull-up -> the %s wire is loose, broken, or on the wrong header pin.",
+                 s_sda_pullup ? "A4" : "A5", s_sda_pullup ? "A5 (SCL)" : "A4 (SDA)");
+    } else {
+        ESP_LOGW(TAG, "  No external pull-up on A4/A5 -> OLED is not wired to A4/A5, or it is not powered.");
+        ESP_LOGW(TAG, "  -> Wire VCC->3.3V and GND->GND by the module's labels (pin order differs: GND-VCC-SCL-SDA vs VCC-GND-SCL-SDA).");
     }
-    s_oled_addr = found_addr;
+}
+
+// 完整偵測 + SSD1306/SH1106 初始化流程 (呼叫端需持有 s_lock)
+static esp_err_t oled_attach_locked(void)
+{
+    oled_bus_teardown();
+    oled_sense_pullups();
+
+    uint8_t addr = 0;
+    bool swapped = false;
+    if (!oled_probe_on_pins(OLED_I2C_SDA_PIN, OLED_I2C_SCL_PIN, &addr)) {
+        // SDA/SCL 杜邦線接反是最常見的錯誤：交換腳位再探測一次，找到就直接沿用
+        if (!oled_probe_on_pins(OLED_I2C_SCL_PIN, OLED_I2C_SDA_PIN, &addr)) {
+            return ESP_ERR_NOT_FOUND;
+        }
+        swapped = true;
+    }
 
     i2c_device_config_t dev_cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address  = s_oled_addr,
+        .device_address  = addr,
         .scl_speed_hz    = OLED_I2C_FREQ_HZ,
-        .flags = {
-            .disable_ack_check = ack_detected ? 0 : 1,
-        },
     };
-    ESP_ERROR_CHECK(i2c_master_bus_add_device(s_i2c_bus, &dev_cfg, &s_oled_dev));
-
-    // 標準 SSD1306 / SH1106 128x64 初始化序列
-    static const uint8_t init_seq[] = {
-        0xAE,       // Display OFF
-        0xD5, 0x80, // Clock Divide Ratio
-        0xA8, 0x3F, // Multiplex Ratio = 64
-        0xD3, 0x00, // Display Offset = 0
-        0x40,       // Start Line = 0
-        0x8D, 0x14, // Enable Charge Pump (SSD1306)
-        0x20, 0x02, // Page Addressing Mode (同時相容 SSD1306 與 SH1106)
-        0xA1,       // Segment Re-map (左右正常)
-        0xC8,       // COM Output Scan Direction (上下正常)
-        0xDA, 0x12, // COM Pins Hardware Config (128x64)
-        0x81, 0xFF, // Max Contrast
-        0xD9, 0xF1, // Pre-charge Period
-        0xDB, 0x40, // VCOMH Deselect Level
-        0xA4,       // Entire Display ON (resume RAM)
-        0xA6,       // Normal Display (non-inverted)
-        0xAF,       // Display ON
-    };
-    for (size_t i = 0; i < sizeof(init_seq); i++) {
-        oled_send_cmd(init_seq[i]);
+    esp_err_t err = i2c_master_bus_add_device(s_i2c_bus, &dev_cfg, &s_oled_dev);
+    if (err != ESP_OK) {
+        oled_bus_teardown();
+        return err;
     }
+
+    err = oled_send_init_seq();
+    if (err != ESP_OK) {
+        oled_bus_teardown();
+        return err;
+    }
+
+    s_oled_addr      = addr;
+    s_pins_swapped   = swapped;
+    s_flush_fail_cnt = 0;
 
     // 繪製初始開機測試外框與標題，上電即刻可見畫面
     memset(s_fb, 0, sizeof(s_fb));
     fb_draw_rect(0, 0, OLED_W, OLED_H);
     fb_draw_str(16, 18, "ESP32 5.1 HRTF");
     fb_draw_str(30, 36, "DAC READY");
+    err = oled_flush();
+    if (err != ESP_OK) {
+        oled_bus_teardown();
+        return err;
+    }
     s_oled_ready = true;
-    oled_flush();
-
-    ESP_LOGI(TAG, "128x64 OLED initialized at 0x%02X (100kHz, SDA=GPIO%d/A4, SCL=GPIO%d/A5)",
-             s_oled_addr, OLED_I2C_SDA_PIN, OLED_I2C_SCL_PIN);
     return ESP_OK;
+}
+
+esp_err_t oled_ui_init(void)
+{
+    if (s_lock == NULL) {
+        s_lock = xSemaphoreCreateMutex();
+        if (s_lock == NULL) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_oled_ready) {
+        xSemaphoreGive(s_lock);
+        return ESP_OK;
+    }
+
+    esp_err_t err = oled_attach_locked();
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "128x64 OLED initialized at 0x%02X (%u kHz, SDA=GPIO%d, SCL=GPIO%d)",
+                 s_oled_addr, (unsigned)(OLED_I2C_FREQ_HZ / 1000U),
+                 s_pins_swapped ? OLED_I2C_SCL_PIN : OLED_I2C_SDA_PIN,
+                 s_pins_swapped ? OLED_I2C_SDA_PIN : OLED_I2C_SCL_PIN);
+        if (s_pins_swapped) {
+            ESP_LOGW(TAG, "OLED SDA/SCL wires are swapped (SDA on A5, SCL on A4); auto-corrected in firmware.");
+        }
+        s_diag_logged = false;
+    } else if (!s_diag_logged ||
+               s_sda_pullup != s_last_sda_pullup ||
+               s_scl_pullup != s_last_scl_pullup) {
+        // 僅在首次失敗或接線狀態改變時印出，避免背景重試每 2 秒洗版
+        ESP_LOGW(TAG, "OLED not found at 0x3C/0x3D on A4/A5 (%s); retrying every %u ms. Press 'i' for details.",
+                 esp_err_to_name(err), (unsigned)OLED_RETRY_MS);
+        oled_log_wiring_hint();
+        s_diag_logged     = true;
+        s_last_sda_pullup = s_sda_pullup;
+        s_last_scl_pullup = s_scl_pullup;
+    }
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
+bool oled_ui_is_ready(void)
+{
+    return s_oled_ready;
+}
+
+static int oled_scan_bus_locked(void)
+{
+    int found = 0;
+    for (uint8_t addr = 0x08; addr <= 0x77; addr++) {
+        if (i2c_master_probe(s_i2c_bus, addr, 20) == ESP_OK) {
+            ESP_LOGI(TAG, "    -> Found I2C device at 0x%02X", addr);
+            found++;
+        }
+    }
+    return found;
 }
 
 void oled_ui_scan_i2c(void)
 {
-    if (!s_i2c_bus) {
-        ESP_LOGW(TAG, "I2C bus not initialized!");
+    if (s_lock == NULL) {
+        ESP_LOGW(TAG, "OLED task not started yet, try again in a second.");
         return;
     }
-    ESP_LOGI(TAG, "Scanning I2C bus (SDA=GPIO%d/A4, SCL=GPIO%d/A5)...",
-             OLED_I2C_SDA_PIN, OLED_I2C_SCL_PIN);
-    int found = 0;
-    for (uint8_t addr = 0x03; addr <= 0x77; addr++) {
-        if (i2c_master_probe(s_i2c_bus, addr, 50) == ESP_OK) {
-            ESP_LOGI(TAG, "  -> Found I2C device at 0x%02X", addr);
-            found++;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+
+    if (s_oled_ready) {
+        ESP_LOGI(TAG, "OLED active at 0x%02X (SDA=GPIO%d, SCL=GPIO%d%s). Scanning bus...",
+                 s_oled_addr,
+                 s_pins_swapped ? OLED_I2C_SCL_PIN : OLED_I2C_SDA_PIN,
+                 s_pins_swapped ? OLED_I2C_SDA_PIN : OLED_I2C_SCL_PIN,
+                 s_pins_swapped ? ", wires swapped" : "");
+        int found = oled_scan_bus_locked();
+        ESP_LOGI(TAG, "Scan done: %d device(s) found.", found);
+        xSemaphoreGive(s_lock);
+        return;
+    }
+
+    // OLED 未就緒：執行完整接線診斷 (上拉偵測 + 正常 / 交換腳位雙向掃描)
+    oled_bus_teardown();
+    oled_sense_pullups();
+    ESP_LOGI(TAG, "OLED not active. Wiring diagnosis:");
+    ESP_LOGI(TAG, "  A4 (GPIO%d) external pull-up: %s", OLED_I2C_SDA_PIN, s_sda_pullup ? "YES" : "no");
+    ESP_LOGI(TAG, "  A5 (GPIO%d) external pull-up: %s", OLED_I2C_SCL_PIN, s_scl_pullup ? "YES" : "no");
+
+    int total = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        gpio_num_t sda = pass ? OLED_I2C_SCL_PIN : OLED_I2C_SDA_PIN;
+        gpio_num_t scl = pass ? OLED_I2C_SDA_PIN : OLED_I2C_SCL_PIN;
+        ESP_LOGI(TAG, "  Scanning SDA=GPIO%d SCL=GPIO%d%s ...", sda, scl, pass ? " (swapped)" : "");
+        if (oled_bus_create(sda, scl) != ESP_OK) {
+            ESP_LOGW(TAG, "    I2C bus create failed");
+            continue;
+        }
+        total += oled_scan_bus_locked();
+        oled_bus_teardown();
+    }
+
+    if (total == 0) {
+        ESP_LOGW(TAG, "  No I2C device found in either pin order.");
+        oled_log_wiring_hint();
+    } else {
+        ESP_LOGI(TAG, "  %d device(s) found; the OLED task re-detects 0x3C/0x3D every %u ms.",
+                 total, (unsigned)OLED_RETRY_MS);
+    }
+    xSemaphoreGive(s_lock);
+}
+
+// CDC 指令 'o'：忽略 ACK 的盲寫測試 (分辨「不回 ACK 但能顯示」的模組 與 已損壞模組)
+//   依序以 正常 / 交換腳位 x 0x3C / 0x3D 共 4 種組合寫入初始化序列與測試畫面。
+//   只有實際能通訊的組合會改變螢幕內容，因此測試結束後螢幕停留的文字即為可用設定。
+void oled_ui_blind_test(void)
+{
+    if (s_lock == NULL) {
+        ESP_LOGW(TAG, "OLED task not started yet, try again in a second.");
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+
+    if (s_oled_ready) {
+        ESP_LOGI(TAG, "OLED already active at 0x%02X (ACK OK); blind test not needed.", s_oled_addr);
+        xSemaphoreGive(s_lock);
+        return;
+    }
+
+    static const uint8_t addrs[2] = { 0x3C, 0x3D };
+    int step = 0;
+    ESP_LOGI(TAG, "Blind-write test (ACK ignored), 4 configs. Watch the OLED:");
+    for (int pass = 0; pass < 2; pass++) {
+        gpio_num_t sda = pass ? OLED_I2C_SCL_PIN : OLED_I2C_SDA_PIN;
+        gpio_num_t scl = pass ? OLED_I2C_SDA_PIN : OLED_I2C_SCL_PIN;
+        for (size_t a = 0; a < 2; a++) {
+            step++;
+            oled_bus_teardown();
+            if (oled_bus_create(sda, scl) != ESP_OK) {
+                ESP_LOGW(TAG, "  [%d/4] I2C bus create failed", step);
+                continue;
+            }
+            i2c_device_config_t dev_cfg = {
+                .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+                .device_address  = addrs[a],
+                .scl_speed_hz    = OLED_I2C_FREQ_HZ,
+                .flags.disable_ack_check = 1,
+            };
+            if (i2c_master_bus_add_device(s_i2c_bus, &dev_cfg, &s_oled_dev) != ESP_OK) {
+                ESP_LOGW(TAG, "  [%d/4] add device failed", step);
+                oled_bus_teardown();
+                continue;
+            }
+
+            char line1[32];
+            char line2[32];
+            snprintf(line1, sizeof(line1), "TEST %d ADDR %02X", step, addrs[a]);
+            snprintf(line2, sizeof(line2), "SDA %s SCL %s", pass ? "A5" : "A4", pass ? "A4" : "A5");
+
+            memset(s_fb, 0, sizeof(s_fb));
+            fb_draw_rect(0, 0, OLED_W, OLED_H);
+            fb_draw_str(10, 10, line1);
+            fb_draw_str(10, 24, line2);
+            fb_fill_rect(10, 40, OLED_W - 20, 14);
+
+            esp_err_t e1 = oled_send_init_seq();
+            esp_err_t e2 = oled_flush();
+            ESP_LOGI(TAG, "  [%d/4] SDA=GPIO%d SCL=GPIO%d addr 0x%02X -> screen should read \"%s\" (%s)",
+                     step, sda, scl, addrs[a], line1,
+                     (e1 == ESP_OK && e2 == ESP_OK) ? "sent" : esp_err_to_name(e1 != ESP_OK ? e1 : e2));
+            oled_bus_teardown();
+            vTaskDelay(pdMS_TO_TICKS(1500));
         }
     }
-    if (found == 0) {
-        ESP_LOGW(TAG, "  -> No I2C devices found! Please check 3.3V/GND/A4(SDA)/A5(SCL) wiring.");
-    } else {
-        ESP_LOGI(TAG, "Scan done: %d device(s) found. OLED active=%d (addr=0x%02X)",
-                 found, (int)s_oled_ready, s_oled_addr);
-    }
+    ESP_LOGI(TAG, "Blind test done. If the OLED now shows \"TEST n ...\", that config works without ACK.");
+    ESP_LOGI(TAG, "If it stays dark, the module (or its panel) is most likely damaged.");
+    xSemaphoreGive(s_lock);
 }
 
 // 將線性峰值 (0.0~1.0) 映射到 0.0~1.0 的對數 VU 顯示比例 (-48 dBFS ~ 0 dBFS)
@@ -284,7 +531,13 @@ static float peak_to_vu_norm(float peak)
 
 void oled_ui_render(const oled_status_t *st)
 {
-    if (!s_oled_ready || !st) return;
+    if (!st || s_lock == NULL) return;
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (!s_oled_ready) {
+        xSemaphoreGive(s_lock);
+        return;
+    }
 
     memset(s_fb, 0, sizeof(s_fb));
 
@@ -301,11 +554,11 @@ void oled_ui_render(const oled_status_t *st)
 
     // --- 6 聲道即時水平 VU 表 (y = 11, 20, 29, 38, 47, 56) ---
     static const char *labels[AUDIO_IN_CHANNELS] = {
-        "FL ", "FR ", "FC ", "LFE", "SL ", "SR "
+        "FL", "FR", "FC", "SW", "SL", "SR"   // SW = Subwoofer (LFE)
     };
 
-    const int bar_x = 20;
-    const int bar_w = 106; // x = 20..125
+    const int bar_x = 14;
+    const int bar_w = 112; // x = 14..125 (2 字元標籤寬 11px + 3px 間距)
 
     for (uint32_t c = 0; c < AUDIO_IN_CHANNELS; c++) {
         int y = 11 + (int)c * 9;
@@ -342,5 +595,14 @@ void oled_ui_render(const oled_status_t *st)
         }
     }
 
-    oled_flush();
+    if (oled_flush() == ESP_OK) {
+        s_flush_fail_cnt = 0;
+    } else if (++s_flush_fail_cnt >= OLED_FLUSH_FAIL_LIMIT) {
+        // OLED 被拔除或接觸不良：釋放匯流排，交由 UI 任務背景重新偵測
+        ESP_LOGW(TAG, "OLED stopped responding (I2C NACK x%d); re-detecting in background.",
+                 OLED_FLUSH_FAIL_LIMIT);
+        oled_bus_teardown();
+        s_diag_logged = false;
+    }
+    xSemaphoreGive(s_lock);
 }

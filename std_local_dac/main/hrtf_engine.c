@@ -100,9 +100,14 @@ void hrtf_engine_set_volume(uint32_t volume_percent)
     if (volume_percent > 100) {
         volume_percent = 100;
     }
-    // 簡易感知音量曲線 (平方近似對數曲線)，兼顧 0% 完全靜音與 100% 滿增益
-    float norm = (float)volume_percent / 100.0f;
-    atomic_store_explicit(&s_volume_gain, norm * norm, memory_order_relaxed);
+    // usb_device_uac 把主機的 UAC2 音量 (-50 ~ 0 dB) 線性換成 0 ~ 100：percent = (dB + 50) x 2
+    // 這裡反推回 dB 再換成線性增益，讓系統音量滑桿的每一格都是實際的 dB 變化 (0% = 完全靜音)
+    float gain = 0.0f;
+    if (volume_percent > 0) {
+        float db = (float)volume_percent * 0.5f - 50.0f;
+        gain = powf(10.0f, db / 20.0f);
+    }
+    atomic_store_explicit(&s_volume_gain, gain, memory_order_relaxed);
 }
 
 void hrtf_engine_set_mute(bool mute)
@@ -147,11 +152,6 @@ void hrtf_engine_process_block(const audio_frame_51_t *in_51,
         return;
     }
 
-    if (atomic_load_explicit(&s_muted, memory_order_relaxed)) {
-        memset(out_stereo, 0, n_frames * AUDIO_OUT_CHANNELS * sizeof(int16_t));
-        return;
-    }
-
     const float raw_scale = 1.0f / 32768.0f;
     const float gain_scale = raw_scale *
                              HRTF_MASTER_HEADROOM_GAIN *
@@ -178,6 +178,12 @@ void hrtf_engine_process_block(const audio_frame_51_t *in_51,
         if (local_peak[c] > prev) {
             atomic_store_explicit(&s_ch_peak[c], local_peak[c], memory_order_relaxed);
         }
+    }
+
+    // 靜音只影響輸出：峰值已於上方更新，主機靜音時 OLED VU 仍顯示輸入電平
+    if (atomic_load_explicit(&s_muted, memory_order_relaxed)) {
+        memset(out_stereo, 0, n_frames * AUDIO_OUT_CHANNELS * sizeof(int16_t));
+        return;
     }
 
     // 2. 初始化雙耳混音緩衝區：先直接混入 LFE 重低音聲道 (不經方向濾波，均分至左右耳)

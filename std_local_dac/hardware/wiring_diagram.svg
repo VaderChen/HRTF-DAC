@@ -23,7 +23,7 @@
   <!-- Background -->
   <rect width="980" height="560" class="bg"/>
   <text x="28" y="34" class="title">std_local_dac 硬體配線圖 — Arduino Nano ESP32 + PCM5102A DAC + 128x64 I2C OLED</text>
-  <text x="28" y="54" class="subtitle">I2S: 44.1kHz / 16-bit Stereo (D2=GPIO5, D3=GPIO6, D4=GPIO7) | I2C: 400kHz 0x3C (A4=GPIO11, A5=GPIO12) | 3.3V Logic</text>
+  <text x="28" y="54" class="subtitle">I2S: 44.1kHz / 16-bit Stereo (D2=GPIO5, D3=GPIO6, D4=GPIO7) | I2C: 100kHz 0x3C (A4=GPIO11, A5=GPIO12) | 3.3V Logic</text>
 
   <!-- ==================== 1. Arduino Nano ESP32 ==================== -->
   <g transform="translate(40, 85)">
@@ -83,7 +83,7 @@
     <text x="123" y="70" fill="#e0f2fe" font-size="9">FL  [|||||||||||   ]</text>
     <text x="123" y="83" fill="#e0f2fe" font-size="9">FR  [|||||||||     ]</text>
     <text x="123" y="96" fill="#e0f2fe" font-size="9">FC  [||||||        ]</text>
-    <text x="123" y="109" fill="#e0f2fe" font-size="9">LFE [||||||||||||| ]</text>
+    <text x="123" y="109" fill="#e0f2fe" font-size="9">SW  [||||||||||||| ]</text>
     <text x="123" y="122" fill="#e0f2fe" font-size="9">SL  [|||||         ]</text>
     <text x="123" y="135" fill="#e0f2fe" font-size="9">SR  [||||          ]</text>
 

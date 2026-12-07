@@ -42,3 +42,16 @@ CONFIG_UAC_SUPPORT_MACOS=y
 CONFIG_TINYUSB_TASK_PRIORITY=5
 CONFIG_TINYUSB_TASK_STACK_SIZE=4096
 CONFIG_TINYUSB_TASK_AFFINITY_CPU0=y
+
+# ==============================================================================
+# 8MB Octal PSRAM (ESP32-S3R8)：只用來存放 Arduino DFU recovery 的 magic token
+# (CDC 'd' / 1200 bps / 連按兩下 RST 進 DFU，見 main.c)。音訊緩衝仍全部放內部 SRAM：
+#   USE_CAPS_ALLOC = 只有明確要求 MALLOC_CAP_SPIRAM 才配置 PSRAM，malloc() 不會用到
+#   關閉 MEMTEST  = 開機記憶體測試會覆寫整顆 PSRAM，洗掉 token 導致無法停在 DFU
+# ==============================================================================
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_USE_CAPS_ALLOC=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+# CONFIG_SPIRAM_MEMTEST is not set

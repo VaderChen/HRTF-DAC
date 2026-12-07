@@ -31,8 +31,9 @@ Turn an **Arduino Nano ESP32 (ESP32-S3)** into a driverless **5.1-channel USB Au
 
 ## Key Features
 
-- **Driverless UAC2 5.1 + CDC Composite:** Plug-and-play on Windows 10/11 and macOS as a **6-channel 5.1 surround device (FL, FR, FC, LFE, SL, SR) at 44.1 kHz / 48 kHz (dynamically switchable) / 16-bit PCM**, alongside a **USB CDC virtual serial console**.
+- **Driverless UAC2 5.1 + CDC Composite:** Plug-and-play on Windows 10/11 and macOS as a **6-channel 5.1 surround device (FL, FR, FC, LFE, SL, SR) at 44.1 kHz / 16-bit PCM**, alongside a **USB CDC virtual serial console**.
   > **Sample Rate Hardware Note:** ESP32-S3 only provides USB 1.1 Full-Speed (12 Mbps, 1023 bytes/ms max isochronous packet), capping reliable 6-channel 5.1 streaming at **48 kHz / 16-bit**. To exceed **48 kHz (e.g., 96 kHz / 192 kHz 5.1)**, a chip with native **USB 2.0 High-Speed (480 Mbps)** such as **ESP32-P4** is recommended.
+  > **Current status:** the `usb_device_uac` component advertises a single 44.1 kHz rate to the host, so the 48 kHz switching code is not active yet. The I2S/PDM output clock differs slightly from the USB host clock (measured ~0.16% fast on the PDM build), causing a very short dropout every few seconds; clock-drift compensation is not implemented yet.
 - **Dual-Core FreeRTOS Architecture:**
   - **Core 0:** TinyUSB UAC2 reception, CDC interactive CLI, 15 FPS OLED rendering (or Wi-Fi UDP TX), feeding audio frames through a C11 atomic lock-free SPSC ring buffer.
   - **Core 1:** Dedicated real-time DSP running 10 × 128-tap `dsps_fir_f32` (ESP32-S3 `_aes3` SIMD/FPU accelerated) FIR filters, `-3 dB` LFE downmix, soft-clipping saturation protection, and I2S DMA output.
@@ -48,7 +49,9 @@ See [wiring_diagram.md](std_local_dac/hardware/wiring_diagram.md) for full detai
 | :--- | :--- | :--- | :--- | :--- |
 | `3.3V` / `GND` | Power | PCM5102A + OLED | `VCC` / `GND` | Tie PCM5102A **`SCK` to `GND`** |
 | `D2` / `D3` / `D4` | `GPIO 5` / `6` / `7` | PCM5102A DAC | `BCK` / `LCK` / `DIN` | 44.1 kHz / 16-bit I2S Stereo |
-| `A4` / `A5` | `GPIO 11` / `12` | 128×64 OLED | `SDA` / `SCL` | I2C 400 kHz, addr `0x3C` |
+| `A4` / `A5` | `GPIO 11` / `12` | 128×64 OLED | `SDA` / `SCL` | I2C 100 kHz, addr `0x3C` |
+
+**Without PCM5102A (direct output from the Nano)**: build a `*_pdm` environment and `D2` (left) / `D3` (right) output a PDM signal directly. Add an RC low-pass filter on each (1 kΩ in series + 10 nF to GND), then a 1 µF DC-blocking capacitor into the line-in of powered speakers or an amplifier. The ESP32-S3 has no built-in DAC, so quality and level are below the PCM5102A; driving headphones directly is not recommended.
 
 ## Build & Flash
 
@@ -57,12 +60,17 @@ Supports **ESP-IDF (v5.x / v6.x)** or **PlatformIO**:
 ```bash
 # Build & flash to Arduino Nano ESP32 via PlatformIO (DFU)
 cd std_local_dac
-pio run -t upload
+pio run -t upload                                    # PCM5102A + 0.96" SSD1306 OLED (default)
+pio run -e arduino_nano_esp32_sh1106 -t upload       # PCM5102A + 1.3" SH1106 OLED
+pio run -e arduino_nano_esp32_pdm -t upload          # No DAC, direct PDM on D2/D3 + SSD1306
+pio run -e arduino_nano_esp32_sh1106_pdm -t upload   # No DAC, direct PDM on D2/D3 + SH1106
 
-# Or using native ESP-IDF
+# Or using native ESP-IDF (add -DOLED_DRIVER=SH1106 for SH1106, -DAUDIO_OUTPUT=PDM for no DAC)
 idf.py set-target esp32s3
 idf.py build flash
 ```
+
+**Button-free upload**: `pio run -t upload` first opens the CDC port at 1200 bps; the firmware reboots into the Arduino DFU bootloader and the upload proceeds (`std_local_dac/scripts/dfu_auto.py`). If the firmware hangs or the port is gone, **double-tap RST** (within ~1 s) to enter DFU. Last resort: short `B1` to `GND` and press RST for ESP32-S3 ROM download mode, then write the app partition at `0x10000` with esptool.
 
 ### USB CDC Interactive Commands (115200 bps)
 - `h`: Show command help
@@ -70,7 +78,21 @@ idf.py build flash
 - `t`: Run built-in 5.1 channel + PCM5102A sine sweep self-test
 - `m`: Print live 6-channel peak levels (dBFS)
 - `l`: Cycle LFE gain (`-6 dB` / `-3 dB` / `0 dB`)
+- `i`: OLED status + I2C scan (diagnoses A4/A5 wiring when the OLED is not lit)
+- `o`: OLED blind-write test (ignores ACK to check whether the module can still display)
+- `u`: USB audio receive status (packet count, DWC2 RX FIFO, ring buffer)
+- `p`: (PDM builds only) Toggle PDM dither A (on) / B (off) to compare the noise floor by ear
 - `r`: Reset Overrun / Underrun counters
+- `d`: Reboot into Arduino DFU upload mode (same as 1200 bps touch / RST double-tap)
+
+### 5.1 Test Audio
+Use the [AAC Multichannel Test Files](https://www2.iis.fraunhofer.de/AAC/multichannel.html) from Fraunhofer IIS (e.g. `ChID-BLITS-EBU-Narration.mp4`, HE-AAC 5.1 / 44.1 kHz, each channel announces its own position). Put the download in `audio/` (git-ignored, not part of the repository), switch the system output to **ESP32 5.1 HRTF Audio**, then play:
+
+```bash
+afplay audio/ChID-BLITS-EBU-Narration.mp4
+```
+
+The OLED `FL FR FC SW SL SR` VU meters should move one by one as each channel is announced.
 
 ## Importing MIT KEMAR HRIR Coefficients
 

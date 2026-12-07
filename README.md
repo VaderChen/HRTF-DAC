@@ -31,8 +31,9 @@
 
 ## 核心技術規格
 
-- **USB 複合裝置（免驅動）：** Windows 10/11 與 macOS 隨插即用辨識為 **6 聲道 5.1 環繞（FL, FR, FC, LFE, SL, SR）44.1 kHz / 48 kHz（可動態切換）16-bit PCM**，並同步提供 **USB CDC 虛擬除錯序列埠**。
+- **USB 複合裝置（免驅動）：** Windows 10/11 與 macOS 隨插即用辨識為 **6 聲道 5.1 環繞（FL, FR, FC, LFE, SL, SR）44.1 kHz / 16-bit PCM**，並同步提供 **USB CDC 虛擬除錯序列埠**。
   > **取樣率硬體限制說明：** ESP32-S3 僅具備 USB 1.1 Full-Speed（12 Mbps，單一 Isochronous 端點上限 1023 bytes/ms），6 聲道 5.1 實務最高可穩定支援至 **48 kHz / 16-bit**。若需提升至 **48 kHz 以上（如 96 kHz / 192 kHz 5.1）**，建議改用 **ESP32-P4** 等具備原生 **USB 2.0 High-Speed（480 Mbps）** 的晶片。
+  > **目前狀態：** `usb_device_uac` 元件只向主機回報 44.1 kHz 單一取樣率，48 kHz 切換程式尚未生效。I2S/PDM 輸出時脈與 USB 主機時脈有微小偏差（PDM 版實測約快 0.16%），每隔數秒會有一次極短斷音，時脈漂移補償尚待實作。
 - **FreeRTOS 雙核心分工：**
   - **Core 0：** TinyUSB UAC2 接收、CDC 互動指令、OLED 15 FPS 更新（或階段二 Wi-Fi UDP 傳輸），透過 C11 Atomic 無鎖環形緩衝區傳遞音訊幀。
   - **Core 1：** 專責 10 組 128-tap `dsps_fir_f32`（ESP32-S3 `_aes3` 硬體加速）HRTF 卷積、LFE `-3 dB` 均分混音、軟限幅防溢位與 I2S DMA 輸出。
@@ -48,7 +49,9 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `3.3V` / `GND` | Power | PCM5102A + OLED | `VCC` / `GND` | PCM5102A 的 **`SCK` 必接 `GND`** |
 | `D2` / `D3` / `D4` | `GPIO 5` / `6` / `7` | PCM5102A DAC | `BCK` / `LCK` / `DIN` | 44.1 kHz / 16-bit I2S Stereo |
-| `A4` / `A5` | `GPIO 11` / `12` | 128×64 OLED | `SDA` / `SCL` | I2C 400 kHz，位址 `0x3C` |
+| `A4` / `A5` | `GPIO 11` / `12` | 128×64 OLED | `SDA` / `SCL` | I2C 100 kHz，位址 `0x3C` |
+
+**不接 PCM5102A（Nano 直接輸出）**：以 `*_pdm` 環境編譯，`D2`（左）/ `D3`（右）直接輸出 PDM 訊號，各接一組 RC 低通濾波（1 kΩ 串聯 + 10 nF 對地），再經 1 µF 隔直電容接到主動喇叭或擴大機的 Line-in。ESP32-S3 沒有內建 DAC，音質與音量都不如 PCM5102A，不建議直接推耳機。
 
 ## 快速編譯與燒錄
 
@@ -57,12 +60,17 @@
 ```bash
 # 使用 PlatformIO 編譯並透過 DFU 燒錄至 Arduino Nano ESP32
 cd std_local_dac
-pio run -t upload
+pio run -t upload                                    # PCM5102A + 0.96" SSD1306 OLED (預設)
+pio run -e arduino_nano_esp32_sh1106 -t upload       # PCM5102A + 1.3" SH1106 OLED
+pio run -e arduino_nano_esp32_pdm -t upload          # 不接 DAC，D2/D3 直接 PDM 輸出 + SSD1306
+pio run -e arduino_nano_esp32_sh1106_pdm -t upload   # 不接 DAC，D2/D3 直接 PDM 輸出 + SH1106
 
-# 或使用原生 ESP-IDF
+# 或使用原生 ESP-IDF (SH1106 請加 -DOLED_DRIVER=SH1106，不接 DAC 請加 -DAUDIO_OUTPUT=PDM)
 idf.py set-target esp32s3
 idf.py build flash
 ```
+
+**免按鈕燒錄**：`pio run -t upload` 會先以 1200 bps 開關一次 CDC 序列埠，韌體自動重開機進入 Arduino DFU 後再燒錄（`std_local_dac/scripts/dfu_auto.py`）。若韌體當掉或序列埠不見，**連按兩下 RST**（約 1 秒內）即可進入 DFU；最後手段是將 `B1` 短接 `GND` 後按 RST 進入 ESP32-S3 ROM 下載模式，以 esptool 寫入 app 分區 `0x10000`。
 
 ### USB CDC 互動除錯指令（115200 bps）
 - `h`：顯示指令選單
@@ -70,7 +78,21 @@ idf.py build flash
 - `t`：播放內建 5.1 聲道 + PCM5102A 自檢掃描音
 - `m`：列印 6 聲道即時峰值電平（dBFS）
 - `l`：循環切換 LFE 增益（`-6 dB` / `-3 dB` / `0 dB`）
+- `i`：OLED 狀態 + I2C 掃描（未點亮時自動診斷 A4/A5 接線）
+- `o`：OLED 盲寫測試（忽略 ACK，檢查模組是否仍能顯示）
+- `u`：USB 音訊接收狀態（封包計數、DWC2 RX FIFO、環形緩衝）
+- `p`：（僅 PDM 版）切換 PDM 抖動 A（開）/ B（關），用耳朵比較底噪
 - `r`：重置 Overrun / Underrun 計數器
+- `d`：重新開機進入 Arduino DFU 燒錄模式（等同 1200 bps touch / 連按兩下 RST）
+
+### 5.1 聲道測試音源
+建議使用 Fraunhofer IIS 提供的 [AAC Multichannel Test Files](https://www2.iis.fraunhofer.de/AAC/multichannel.html)（例如 `ChID-BLITS-EBU-Narration.mp4`，HE-AAC 5.1 / 44.1 kHz，各聲道會依序唸出自己的位置）。下載後放在 `audio/`（已列入 `.gitignore`，不隨專案上傳），將系統輸出切換為 **ESP32 5.1 HRTF Audio** 後播放：
+
+```bash
+afplay audio/ChID-BLITS-EBU-Narration.mp4
+```
+
+OLED 的 `FL FR FC SW SL SR` VU 表應依朗讀順序逐一跳動。
 
 ## 匯入 MIT KEMAR 真實 HRIR 係數
 

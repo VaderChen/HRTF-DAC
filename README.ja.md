@@ -31,8 +31,9 @@
 
 ## 主な特徴
 
-- **ドライバ不要の UAC2 5.1 + CDC 複合デバイス:** Windows 10/11 および macOS に接続するだけで **6 チャンネル 5.1 サラウンド（FL, FR, FC, LFE, SL, SR / 44.1 kHz・48 kHz 動的切替対応 / 16-bit PCM）** として認識され、同時に **USB CDC デバッグシリアルポート** も利用できます。
+- **ドライバ不要の UAC2 5.1 + CDC 複合デバイス:** Windows 10/11 および macOS に接続するだけで **6 チャンネル 5.1 サラウンド（FL, FR, FC, LFE, SL, SR / 44.1 kHz / 16-bit PCM）** として認識され、同時に **USB CDC デバッグシリアルポート** も利用できます。
   > **サンプリングレート上限について：** ESP32-S3 は USB 1.1 Full-Speed（12 Mbps、Isochronous 上限 1023 bytes/ms）のみ搭載しているため、6ch 5.1 の実用上限は **48 kHz / 16-bit** です。**48 kHz を超えるサンプリングレート（96 kHz / 192 kHz 5.1 など）** へ拡張する場合は、ネイティブ **USB 2.0 High-Speed（480 Mbps）** を備えた **ESP32-P4** などのチップの使用を推奨します。
+  > **現状：** `usb_device_uac` コンポーネントはホストに 44.1 kHz の単一レートのみを通知するため、48 kHz 切替コードはまだ有効ではありません。I2S/PDM 出力クロックと USB ホストクロックにわずかなずれがあり（PDM 版で約 0.16% 速いと実測）、数秒ごとにごく短い音切れが発生します。クロックドリフト補償は未実装です。
 - **FreeRTOS デュアルコア分担:**
   - **Core 0:** TinyUSB UAC2 受信、CDC 対話コマンド、OLED 15 FPS 描画（または Wi-Fi UDP 送信）を担当し、C11 Atomic ロックフリー・リングバッファ経由でフレームを受け渡し。
   - **Core 1:** 10 × 128-tap `dsps_fir_f32`（ESP32-S3 `_aes3` 最適化）HRTF 畳み込み、LFE `-3 dB` ミックス、ソフトクリッピング保護、I2S DMA 出力を専任処理。
@@ -48,7 +49,9 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `3.3V` / `GND` | Power | PCM5102A + OLED | `VCC` / `GND` | PCM5102A の **`SCK` は必ず `GND` へ接続** |
 | `D2` / `D3` / `D4` | `GPIO 5` / `6` / `7` | PCM5102A DAC | `BCK` / `LCK` / `DIN` | 44.1 kHz / 16-bit I2S ステレオ |
-| `A4` / `A5` | `GPIO 11` / `12` | 128×64 OLED | `SDA` / `SCL` | I2C 400 kHz、アドレス `0x3C` |
+| `A4` / `A5` | `GPIO 11` / `12` | 128×64 OLED | `SDA` / `SCL` | I2C 100 kHz、アドレス `0x3C` |
+
+**PCM5102A なし（Nano から直接出力）**：`*_pdm` 環境でビルドすると、`D2`（左）/ `D3`（右）から PDM 信号を直接出力します。それぞれに RC ローパスフィルタ（直列 1 kΩ + GND へ 10 nF）を入れ、1 µF の DC カットコンデンサを経由してアクティブスピーカーやアンプのライン入力に接続してください。ESP32-S3 には DAC が内蔵されていないため、音質・音量とも PCM5102A に劣ります。ヘッドホンの直接駆動は推奨しません。
 
 ## ビルドと書き込み
 
@@ -57,12 +60,17 @@
 ```bash
 # PlatformIO でビルドして Arduino Nano ESP32 へ書き込み (DFU)
 cd std_local_dac
-pio run -t upload
+pio run -t upload                                    # PCM5102A + 0.96" SSD1306 OLED (デフォルト)
+pio run -e arduino_nano_esp32_sh1106 -t upload       # PCM5102A + 1.3" SH1106 OLED
+pio run -e arduino_nano_esp32_pdm -t upload          # DAC なし、D2/D3 から直接 PDM 出力 + SSD1306
+pio run -e arduino_nano_esp32_sh1106_pdm -t upload   # DAC なし、D2/D3 から直接 PDM 出力 + SH1106
 
-# ネイティブ ESP-IDF を使用する場合
+# ネイティブ ESP-IDF を使用する場合 (SH1106 は -DOLED_DRIVER=SH1106、DAC なしは -DAUDIO_OUTPUT=PDM を追加)
 idf.py set-target esp32s3
 idf.py build flash
 ```
+
+**ボタン不要の書き込み**：`pio run -t upload` はまず CDC シリアルポートを 1200 bps で開閉し、ファームウェアが Arduino DFU に再起動してから書き込みます（`std_local_dac/scripts/dfu_auto.py`）。ファームウェアがハングしたりポートが見えない場合は **RST を素早く 2 回押す**（約 1 秒以内）と DFU に入ります。最終手段は `B1` を `GND` に短絡して RST を押し、ESP32-S3 ROM ダウンロードモードで esptool により app パーティション `0x10000` に書き込みます。
 
 ### USB CDC デバッグコマンド (115200 bps)
 - `h`：コマンド一覧を表示
@@ -70,7 +78,21 @@ idf.py build flash
 - `t`：内蔵 5.1ch + PCM5102A セルフテスト音を再生
 - `m`：6 チャンネルのリアルタイムピークレベル（dBFS）を表示
 - `l`：LFE ゲイン切替（`-6 dB` / `-3 dB` / `0 dB`）
+- `i`：OLED 状態 + I2C スキャン（点灯しない場合は A4/A5 の配線を自動診断）
+- `o`：OLED ブラインド書き込みテスト（ACK を無視してモジュールが表示できるか確認）
+- `u`：USB オーディオ受信状態（パケット数、DWC2 RX FIFO、リングバッファ）
+- `p`：（PDM 版のみ）PDM ディザ A（オン）/ B（オフ）を切り替え、ノイズを聴き比べ
 - `r`：Overrun / Underrun カウンタをリセット
+- `d`：Arduino DFU 書き込みモードで再起動（1200 bps タッチ / RST ダブルタップと同じ）
+
+### 5.1ch テスト音源
+Fraunhofer IIS の [AAC Multichannel Test Files](https://www2.iis.fraunhofer.de/AAC/multichannel.html)（例：`ChID-BLITS-EBU-Narration.mp4`、HE-AAC 5.1 / 44.1 kHz、各チャンネルが自身の位置を読み上げます）を推奨します。ダウンロードしたファイルは `audio/` に置いてください（`.gitignore` 済みでリポジトリには含めません）。システム出力を **ESP32 5.1 HRTF Audio** に切り替えて再生します：
+
+```bash
+afplay audio/ChID-BLITS-EBU-Narration.mp4
+```
+
+OLED の `FL FR FC SW SL SR` VU メーターが読み上げ順に振れます。
 
 ## MIT KEMAR HRIR 係数のインポート
 

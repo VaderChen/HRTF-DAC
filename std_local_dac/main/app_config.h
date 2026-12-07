@@ -56,6 +56,16 @@
 #define I2S_PIN_DOUT                GPIO_NUM_7  // Nano D4
 #define I2S_PIN_MCLK                GPIO_NUM_NC // PCM5102A 不需外部 MCLK
 
+// 音訊輸出方式：0 = PCM5102A 外接 I2S DAC (預設)、1 = 不接 DAC，由 Nano 直接輸出 PDM
+//   PDM 版不需修改此處：以 PlatformIO 環境 arduino_nano_esp32_pdm / arduino_nano_esp32_sh1106_pdm
+//   編譯即會定義為 1。ESP32-S3 沒有內建 DAC，PDM 由 I2S0 的 PCM→PDM 轉換器輸出 1-bit 高速脈衝
+//   (44.1 kHz x 128 ≈ 5.6 MHz)，GPIO 外接 RC 低通濾波 (1 kΩ + 10 nF, fc ≈ 16 kHz) 即還原為類比音訊
+#ifndef AUDIO_OUT_PDM
+#define AUDIO_OUT_PDM               0
+#endif
+#define PDM_PIN_LEFT                GPIO_NUM_5  // Nano D2 -> RC 濾波 -> 左聲道
+#define PDM_PIN_RIGHT               GPIO_NUM_6  // Nano D3 -> RC 濾波 -> 右聲道
+
 // =============================================================================
 // 5. Arduino Nano ESP32 -> 128x64 I2C OLED (SSD1306 / SH1106) 腳位與設定
 //    Arduino Nano ESP32 絲印腳位對照表：
@@ -67,8 +77,13 @@
 #define OLED_I2C_SCL_PIN            GPIO_NUM_12 // Nano A5
 #define OLED_I2C_FREQ_HZ            100000U     // 100 kHz 標準模式，麵包板杜邦線最穩定
 #define OLED_I2C_ADDR               0x3C        // 優先偵測 0x3C，若無則自動嘗試 0x3D
-#define OLED_DRIVER_SH1106          0           // 0=SSD1306 (0.96"), 1=SH1106 (1.3")
+// OLED 驅動晶片：0 = SSD1306 (0.96"，預設)、1 = SH1106 (1.3"，RAM 132 欄需偏移 2 像素)
+// SH1106 不需修改此處：以 PlatformIO 環境 arduino_nano_esp32_sh1106 編譯即會定義為 1
+#ifndef OLED_DRIVER_SH1106
+#define OLED_DRIVER_SH1106          0
+#endif
 #define OLED_REFRESH_MS             66U         // ~15 FPS 低負載更新
+#define OLED_RETRY_MS               2000U       // 未偵測到 OLED 時每 2 秒背景重試 (可熱插拔 / 重新接線免重開機)
 
 // =============================================================================
 // 6. FreeRTOS 雙核心任務配置
