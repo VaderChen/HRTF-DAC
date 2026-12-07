@@ -3,6 +3,7 @@ idf_component_register(
         "main.c"
         "usb_descriptors.c"
         "hrtf_engine.c"
+        "drift_comp.c"
         "oled_ui.c"
     INCLUDE_DIRS
         "."

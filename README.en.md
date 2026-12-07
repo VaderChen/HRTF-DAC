@@ -33,7 +33,7 @@ Turn an **Arduino Nano ESP32 (ESP32-S3)** into a driverless **5.1-channel USB Au
 
 - **Driverless UAC2 5.1 + CDC Composite:** Plug-and-play on Windows 10/11 and macOS as a **6-channel 5.1 surround device (FL, FR, FC, LFE, SL, SR) at 44.1 kHz / 16-bit PCM**, alongside a **USB CDC virtual serial console**.
   > **Sample Rate Hardware Note:** ESP32-S3 only provides USB 1.1 Full-Speed (12 Mbps, 1023 bytes/ms max isochronous packet), capping reliable 6-channel 5.1 streaming at **48 kHz / 16-bit**. To exceed **48 kHz (e.g., 96 kHz / 192 kHz 5.1)**, a chip with native **USB 2.0 High-Speed (480 Mbps)** such as **ESP32-P4** is recommended.
-  > **Current status:** the `usb_device_uac` component advertises a single 44.1 kHz rate to the host, so the 48 kHz switching code is not active yet. The I2S/PDM output clock differs slightly from the USB host clock (measured ~0.16% fast on the PDM build), causing a very short dropout every few seconds; clock-drift compensation is not implemented yet.
+  > **Current status:** the `usb_device_uac` component advertises a single 44.1 kHz rate to the host, so the 48 kHz switching code is not active yet. Bidirectional clock-drift compensation (PI-controlled 4-point cubic Hermite stereo resampling, ±5000 ppm) is built in to absorb clock mismatch between I2S/PDM output and the USB host.
 - **Dual-Core FreeRTOS Architecture:**
   - **Core 0:** TinyUSB UAC2 reception, CDC interactive CLI, 15 FPS OLED rendering (or Wi-Fi UDP TX), feeding audio frames through a C11 atomic lock-free SPSC ring buffer.
   - **Core 1:** Dedicated real-time DSP running 10 × 128-tap `dsps_fir_f32` (ESP32-S3 `_aes3` SIMD/FPU accelerated) FIR filters, `-3 dB` LFE downmix, soft-clipping saturation protection, and I2S DMA output.

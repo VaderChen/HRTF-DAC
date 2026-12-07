@@ -28,6 +28,7 @@
 #include "app_config.h"
 #include "ring_buffer.h"
 #include "hrtf_engine.h"
+#include "drift_comp.h"
 #include "oled_ui.h"
 
 static const char *TAG = "STD_DAC";
@@ -47,6 +48,10 @@ static _Atomic bool s_selftest_req = false;
 
 // DSP 實際寫入 I2S 的幀數 (含靜音補幀)，CDC 'u' 以此量測輸出端真實速率
 static _Atomic uint32_t s_i2s_out_frames = 0;
+
+// 時脈漂移補償即時診斷值 (由 Core 1 更新、Core 0 CDC 'u' / 定期日誌讀取)
+static _Atomic float s_drift_corr_ppm = 0.0f;
+static _Atomic float s_drift_lvl_f    = (float)RING_BUF_PREFILL_FRAMES;
 
 #if AUDIO_OUT_PDM
 // PDM 調變參數組 (CDC 'p' 即時切換，用耳朵比較底噪)
@@ -447,7 +452,11 @@ static void dsp_i2s_task(void *pvParameters)
 
     static audio_frame_51_t in_block[DSP_BLOCK_FRAMES];
     static int16_t          out_stereo[DSP_BLOCK_FRAMES * AUDIO_OUT_CHANNELS];
+    static int16_t          resampled_stereo[DRIFT_MAX_OUT_FRAMES * AUDIO_OUT_CHANNELS];
     static const int16_t    silence_block[DSP_BLOCK_FRAMES * AUDIO_OUT_CHANNELS] = {0};
+    static drift_comp_t     s_drift;
+
+    drift_comp_reset(&s_drift, (float)RING_BUF_PREFILL_FRAMES);
 
     bool streaming = false;
     int64_t last_stat_us = esp_timer_get_time();
@@ -472,6 +481,9 @@ static void dsp_i2s_task(void *pvParameters)
 #endif
             ESP_ERROR_CHECK(i2s_channel_enable(s_i2s_tx_handle));
             rb_init(&s_audio_rb);
+            drift_comp_reset(&s_drift, (float)RING_BUF_PREFILL_FRAMES);
+            atomic_store_explicit(&s_drift_corr_ppm, 0.0f, memory_order_relaxed);
+            atomic_store_explicit(&s_drift_lvl_f, (float)RING_BUF_PREFILL_FRAMES, memory_order_relaxed);
             streaming = false;
             ESP_LOGI(TAG, "Sample rate switched dynamically -> %" PRIu32 " Hz", new_sr);
         }
@@ -496,6 +508,9 @@ static void dsp_i2s_task(void *pvParameters)
         // 檢查是否有自檢音請求
         if (atomic_exchange(&s_selftest_req, false)) {
             run_pcm5102a_hrtf_selftest();
+            drift_comp_reset(&s_drift, (float)RING_BUF_PREFILL_FRAMES);
+            atomic_store_explicit(&s_drift_corr_ppm, 0.0f, memory_order_relaxed);
+            atomic_store_explicit(&s_drift_lvl_f, (float)RING_BUF_PREFILL_FRAMES, memory_order_relaxed);
             streaming = false;
             continue;
         }
@@ -505,6 +520,9 @@ static void dsp_i2s_task(void *pvParameters)
         // 啟動前先等待緩衝區預填達到 RING_BUF_PREFILL_FRAMES，避免剛起播時頻繁欠載
         if (!streaming) {
             if (avail >= RING_BUF_PREFILL_FRAMES) {
+                drift_comp_reset(&s_drift, (float)RING_BUF_PREFILL_FRAMES);
+                atomic_store_explicit(&s_drift_corr_ppm, 0.0f, memory_order_relaxed);
+                atomic_store_explicit(&s_drift_lvl_f, (float)RING_BUF_PREFILL_FRAMES, memory_order_relaxed);
                 streaming = true;
             } else {
                 size_t written = 0;
@@ -519,6 +537,9 @@ static void dsp_i2s_task(void *pvParameters)
         // 若緩衝區資料不足一個 DSP 區塊，輸出靜音並回到預填狀態
         if (avail < DSP_BLOCK_FRAMES) {
             streaming = false;
+            drift_comp_reset(&s_drift, (float)RING_BUF_PREFILL_FRAMES);
+            atomic_store_explicit(&s_drift_corr_ppm, 0.0f, memory_order_relaxed);
+            atomic_store_explicit(&s_drift_lvl_f, (float)RING_BUF_PREFILL_FRAMES, memory_order_relaxed);
             atomic_fetch_add_explicit(&s_audio_rb.underrun_count, 1, memory_order_relaxed);
             size_t written = 0;
             i2s_channel_write(s_i2s_tx_handle, silence_block, sizeof(silence_block),
@@ -531,15 +552,21 @@ static void dsp_i2s_task(void *pvParameters)
         // 1. 從無鎖環形緩衝區讀取 64 幀 5.1 交錯 PCM
         rb_read_frames(&s_audio_rb, in_block, DSP_BLOCK_FRAMES);
 
-        // 2. 執行 10 組 128-tap HRTF FIR 卷積 + LFE 混音 + 飽和防溢位
+        // 2. 執行 10 組 128-tap HRTF FIR 卷積 + LFE 混音 + 飽和防溢位 + 立體聲時脈漂移重取樣
         int64_t t0 = esp_timer_get_time();
         hrtf_engine_process_block(in_block, out_stereo, DSP_BLOCK_FRAMES);
+        uint32_t out_frames = drift_comp_process(&s_drift, out_stereo, DSP_BLOCK_FRAMES,
+                                                 avail, resampled_stereo, DRIFT_MAX_OUT_FRAMES);
         dsp_accum_us += (esp_timer_get_time() - t0);
         dsp_blocks++;
 
-        // 3. 寫入 I2S DMA 輸出至 PCM5102A (阻塞等待 DMA 節拍，自然同步 44.1kHz 時脈)
+        atomic_store_explicit(&s_drift_corr_ppm, s_drift.corr * 1e6f, memory_order_relaxed);
+        atomic_store_explicit(&s_drift_lvl_f, s_drift.lvl_f, memory_order_relaxed);
+
+        // 3. 寫入 I2S DMA 輸出 (以補償後的立體聲幀數對齊 I2S 時脈與 USB 時脈)
         size_t bytes_written = 0;
-        i2s_channel_write(s_i2s_tx_handle, out_stereo, sizeof(out_stereo),
+        i2s_channel_write(s_i2s_tx_handle, resampled_stereo,
+                          out_frames * AUDIO_OUT_CHANNELS * sizeof(int16_t),
                           &bytes_written, portMAX_DELAY);
         atomic_fetch_add_explicit(&s_i2s_out_frames, (uint32_t)(bytes_written / (AUDIO_OUT_CHANNELS * sizeof(int16_t))),
                                   memory_order_relaxed);
@@ -554,11 +581,13 @@ static void dsp_i2s_task(void *pvParameters)
             uint8_t load_u8 = (cpu_load_pct > 99.0f) ? 99U : (uint8_t)cpu_load_pct;
             atomic_store_explicit(&s_ui_cpu_load_pct, load_u8, memory_order_relaxed);
 
-            ESP_LOGI(TAG, "[%s %" PRIu32 "Hz] RB:%4lu/%u | DSP:%.1fus (Core1 ~%.1f%%) | OVR:%lu UDR:%lu",
+            ESP_LOGI(TAG, "[%s %" PRIu32 "Hz] RB:%4lu/%u (lvl_f:%.0f corr:%+.0fppm) | DSP:%.1fus (Core1 ~%.1f%%) | OVR:%lu UDR:%lu",
                      hrtf_engine_get_bypass() ? "BYPASS" : "HRTF3D",
                      cur_sr,
                      (unsigned long)rb_available_frames(&s_audio_rb),
                      (unsigned)RING_BUF_CAPACITY_FRAMES,
+                     s_drift.lvl_f,
+                     s_drift.corr * 1e6f,
                      avg_dsp_us,
                      cpu_load_pct,
                      (unsigned long)atomic_load(&s_audio_rb.overrun_count),
@@ -767,6 +796,10 @@ static void print_usb_audio_status(void)
     ESP_LOGI(TAG, "Ring buffer: %" PRIu32 "/%u frames | overrun=%" PRIu32 " underrun=%" PRIu32,
              rb_available_frames(&s_audio_rb), (unsigned)RING_BUF_CAPACITY_FRAMES,
              atomic_load(&s_audio_rb.overrun_count), atomic_load(&s_audio_rb.underrun_count));
+    ESP_LOGI(TAG, "Drift comp: corr=%+.1f ppm | lvl_f=%.1f (target=%u)",
+             atomic_load_explicit(&s_drift_corr_ppm, memory_order_relaxed),
+             atomic_load_explicit(&s_drift_lvl_f, memory_order_relaxed),
+             (unsigned)RING_BUF_PREFILL_FRAMES);
 #if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32S2
     uint32_t doepctl1 = USB_DWC2_REG(USB_DWC2_DOEPCTL(1));
     ESP_LOGI(TAG, "DWC2 GRXFSIZ=%" PRIu32 " words (fix=%u) TXtop=%u | EP1 OUT MPS=%" PRIu32 " active=%d enabled=%d type=%" PRIu32 " | SOF frame=%" PRIu32,
