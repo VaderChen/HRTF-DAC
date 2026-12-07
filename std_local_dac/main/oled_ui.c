@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
 
@@ -15,7 +17,8 @@ static const char *TAG = "OLED_UI";
 
 static i2c_master_bus_handle_t s_i2c_bus = NULL;
 static i2c_master_dev_handle_t s_oled_dev = NULL;
-static bool s_oled_ready = false;
+static bool    s_oled_ready = false;
+static uint8_t s_oled_addr  = 0;
 
 // 1 KB 單色幀緩衝區 (8 pages x 128 columns)
 static uint8_t s_fb[OLED_PAGES][OLED_W];
@@ -175,17 +178,29 @@ esp_err_t oled_ui_init(void)
         return err;
     }
 
-    // 探測 OLED 位址是否存在，避免未接螢幕時卡住開機流程
-    err = i2c_master_probe(s_i2c_bus, OLED_I2C_ADDR, 100);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "OLED not found at I2C 0x%02X (SDA=GPIO%d, SCL=GPIO%d), running headless",
-                 OLED_I2C_ADDR, OLED_I2C_SDA_PIN, OLED_I2C_SCL_PIN);
-        return err;
+    // 等待 OLED 模組上電完成內部復位 (避免剛通電時 NACK)
+    vTaskDelay(pdMS_TO_TICKS(120));
+
+    // 自動探測常見 I2C 位址 0x3C 與 0x3D
+    static const uint8_t candidate_addrs[2] = { OLED_I2C_ADDR, (OLED_I2C_ADDR == 0x3C) ? 0x3D : 0x3C };
+    uint8_t found_addr = 0;
+    for (size_t i = 0; i < 2; i++) {
+        if (i2c_master_probe(s_i2c_bus, candidate_addrs[i], 150) == ESP_OK) {
+            found_addr = candidate_addrs[i];
+            break;
+        }
     }
+
+    if (found_addr == 0) {
+        ESP_LOGW(TAG, "OLED not found at 0x3C/0x3D (SDA=GPIO%d/A4, SCL=GPIO%d/A5), running headless",
+                 OLED_I2C_SDA_PIN, OLED_I2C_SCL_PIN);
+        return ESP_ERR_NOT_FOUND;
+    }
+    s_oled_addr = found_addr;
 
     i2c_device_config_t dev_cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address  = OLED_I2C_ADDR,
+        .device_address  = s_oled_addr,
         .scl_speed_hz    = OLED_I2C_FREQ_HZ,
     };
     ESP_ERROR_CHECK(i2c_master_bus_add_device(s_i2c_bus, &dev_cfg, &s_oled_dev));
@@ -202,7 +217,7 @@ esp_err_t oled_ui_init(void)
         0xA1,       // Segment Re-map (左右正常)
         0xC8,       // COM Output Scan Direction (上下正常)
         0xDA, 0x12, // COM Pins Hardware Config (128x64)
-        0x81, 0xCF, // Contrast
+        0x81, 0xFF, // Max Contrast
         0xD9, 0xF1, // Pre-charge Period
         0xDB, 0x40, // VCOMH Deselect Level
         0xA4,       // Entire Display ON (resume RAM)
@@ -213,13 +228,40 @@ esp_err_t oled_ui_init(void)
         oled_send_cmd(init_seq[i]);
     }
 
+    // 繪製初始開機測試外框與標題，上電即刻可見畫面
     memset(s_fb, 0, sizeof(s_fb));
+    fb_draw_rect(0, 0, OLED_W, OLED_H);
+    fb_draw_str(16, 18, "ESP32 5.1 HRTF");
+    fb_draw_str(30, 36, "DAC READY");
     s_oled_ready = true;
     oled_flush();
 
-    ESP_LOGI(TAG, "128x64 OLED initialized at 0x%02X (SDA=GPIO%d/A4, SCL=GPIO%d/A5)",
-             OLED_I2C_ADDR, OLED_I2C_SDA_PIN, OLED_I2C_SCL_PIN);
+    ESP_LOGI(TAG, "128x64 OLED initialized at 0x%02X (100kHz, SDA=GPIO%d/A4, SCL=GPIO%d/A5)",
+             s_oled_addr, OLED_I2C_SDA_PIN, OLED_I2C_SCL_PIN);
     return ESP_OK;
+}
+
+void oled_ui_scan_i2c(void)
+{
+    if (!s_i2c_bus) {
+        ESP_LOGW(TAG, "I2C bus not initialized!");
+        return;
+    }
+    ESP_LOGI(TAG, "Scanning I2C bus (SDA=GPIO%d/A4, SCL=GPIO%d/A5)...",
+             OLED_I2C_SDA_PIN, OLED_I2C_SCL_PIN);
+    int found = 0;
+    for (uint8_t addr = 0x03; addr <= 0x77; addr++) {
+        if (i2c_master_probe(s_i2c_bus, addr, 50) == ESP_OK) {
+            ESP_LOGI(TAG, "  -> Found I2C device at 0x%02X", addr);
+            found++;
+        }
+    }
+    if (found == 0) {
+        ESP_LOGW(TAG, "  -> No I2C devices found! Please check 3.3V/GND/A4(SDA)/A5(SCL) wiring.");
+    } else {
+        ESP_LOGI(TAG, "Scan done: %d device(s) found. OLED active=%d (addr=0x%02X)",
+                 found, (int)s_oled_ready, s_oled_addr);
+    }
 }
 
 // 將線性峰值 (0.0~1.0) 映射到 0.0~1.0 的對數 VU 顯示比例 (-48 dBFS ~ 0 dBFS)

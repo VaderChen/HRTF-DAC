@@ -19,9 +19,11 @@ typedef struct {
     float    peaks[AUDIO_IN_CHANNELS];     // 6 聲道輸入線性峰值 (0.0~1.0)
 } oled_status_t;
 
-// 初始化 I2C Master 與 128x64 OLED (SSD1306 / SH1106)
-// 若未偵測到 OLED 會回傳錯誤碼但不會當機，呼叫端可選擇略過畫面更新
+// 初始化 I2C Master 與 128x64 OLED (自動偵測 0x3C / 0x3D)
 esp_err_t oled_ui_init(void);
+
+// 掃描 I2C 匯流排 (0x03..0x77) 並透過 ESP_LOG 印出所有偵測到的裝置位址 (供 CDC 指令 'i' 除錯)
+void oled_ui_scan_i2c(void);
 
 // 根據最新音訊與系統狀態繪製 128x64 畫面並透過 I2C 更新至 OLED
 void oled_ui_render(const oled_status_t *st);

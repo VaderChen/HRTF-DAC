@@ -65,8 +65,8 @@
 #define OLED_I2C_PORT               0
 #define OLED_I2C_SDA_PIN            GPIO_NUM_11 // Nano A4
 #define OLED_I2C_SCL_PIN            GPIO_NUM_12 // Nano A5
-#define OLED_I2C_FREQ_HZ            400000U     // 400 kHz Fast Mode
-#define OLED_I2C_ADDR               0x3C        // 常見位址 0x3C (少數為 0x3D)
+#define OLED_I2C_FREQ_HZ            100000U     // 100 kHz 標準模式，麵包板杜邦線最穩定
+#define OLED_I2C_ADDR               0x3C        // 優先偵測 0x3C，若無則自動嘗試 0x3D
 #define OLED_DRIVER_SH1106          0           // 0=SSD1306 (0.96"), 1=SH1106 (1.3")
 #define OLED_REFRESH_MS             66U         // ~15 FPS 低負載更新
 

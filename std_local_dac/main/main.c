@@ -384,6 +384,7 @@ static void print_cli_help(void)
     ESP_LOGI(TAG, "  [t] 執行 5.1 聲道 + PCM5102A 內建自檢音");
     ESP_LOGI(TAG, "  [m] 顯示 6 聲道輸入即時峰值電平 (dBFS)");
     ESP_LOGI(TAG, "  [l] 循環切換 LFE 增益 (-6dB / -3dB / 0dB)");
+    ESP_LOGI(TAG, "  [i] 掃描 I2C 匯流排 (檢查 OLED 位址與接線)");
     ESP_LOGI(TAG, "  [r] 重置 Overrun / Underrun 計數器");
 }
 
@@ -442,6 +443,11 @@ static void cdc_cli_task(void *pvParameters)
                     lfe_idx = (lfe_idx + 1U) % 3U;
                     hrtf_engine_set_lfe_gain(lfe_presets[lfe_idx]);
                     ESP_LOGI(TAG, "LFE Gain -> %s (%.4f)", lfe_labels[lfe_idx], lfe_presets[lfe_idx]);
+                    break;
+
+                case 'i':
+                case 'I':
+                    oled_ui_scan_i2c();
                     break;
 
                 case 'r':
