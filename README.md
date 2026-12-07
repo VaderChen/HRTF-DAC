@@ -1,4 +1,4 @@
-# ESP32-5.1-HRTF-USB-DAC
+# HRTF-DAC
 
 [繁體中文](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
