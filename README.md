@@ -27,7 +27,8 @@
 
 ## 核心技術規格
 
-- **USB 複合裝置（免驅動）：** Windows 10/11 與 macOS 隨插即用辨識為 **6 聲道 5.1 環繞（FL, FR, FC, LFE, SL, SR）44.1 kHz / 16-bit PCM**，並同步提供 **USB CDC 虛擬除錯序列埠**。
+- **USB 複合裝置（免驅動）：** Windows 10/11 與 macOS 隨插即用辨識為 **6 聲道 5.1 環繞（FL, FR, FC, LFE, SL, SR）44.1 kHz / 48 kHz（可動態切換）16-bit PCM**，並同步提供 **USB CDC 虛擬除錯序列埠**。
+  > **取樣率硬體限制說明：** ESP32-S3 僅具備 USB 1.1 Full-Speed（12 Mbps，單一 Isochronous 端點上限 1023 bytes/ms），6 聲道 5.1 實務最高可穩定支援至 **48 kHz / 16-bit**。若需提升至 **48 kHz 以上（如 96 kHz / 192 kHz 5.1）**，建議改用 **ESP32-P4** 等具備原生 **USB 2.0 High-Speed（480 Mbps）** 的晶片。
 - **FreeRTOS 雙核心分工：**
   - **Core 0：** TinyUSB UAC2 接收、CDC 互動指令、OLED 15 FPS 更新（或階段二 Wi-Fi UDP 傳輸），透過 C11 Atomic 無鎖環形緩衝區傳遞音訊幀。
   - **Core 1：** 專責 10 組 128-tap `dsps_fir_f32`（ESP32-S3 `_aes3` 硬體加速）HRTF 卷積、LFE `-3 dB` 均分混音、軟限幅防溢位與 I2S DMA 輸出。

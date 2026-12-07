@@ -27,7 +27,8 @@
 
 ## 주요 기능
 
-- **무드라이버 UAC2 5.1 + CDC 복합 장치:** Windows 10/11 및 macOS에 연결하면 **6채널 5.1 서라운드(FL, FR, FC, LFE, SL, SR / 44.1 kHz / 16-bit PCM)** 사운드 카드로 즉시 인식되며 **USB CDC 디버그 시리얼 포트**도 함께 제공합니다.
+- **무드라이버 UAC2 5.1 + CDC 복합 장치:** Windows 10/11 및 macOS에 연결하면 **6채널 5.1 서라운드(FL, FR, FC, LFE, SL, SR / 44.1 kHz · 48 kHz 동적 전환 지원 / 16-bit PCM)** 사운드 카드로 즉시 인식되며 **USB CDC 디버그 시리얼 포트**도 함께 제공합니다.
+  > **샘플레이트 하드웨어 제한 안내:** ESP32-S3는 USB 1.1 Full-Speed(12 Mbps, Isochronous 최대 1023 bytes/ms)만 지원하므로 6채널 5.1의 실용 상한은 **48 kHz / 16-bit**입니다. **48 kHz 이상(예: 96 kHz / 192 kHz 5.1)** 으로 확장하려면 네이티브 **USB 2.0 High-Speed(480 Mbps)** 를 지원하는 **ESP32-P4** 등의 칩 사용을 권장합니다.
 - **FreeRTOS 듀얼 코어 분산 처리:**
   - **Core 0:** TinyUSB UAC2 수신, CDC 대화형 명령, OLED 15 FPS 갱신(또는 Wi-Fi UDP 송신)을 담당하며 C11 Atomic 락프리 링 버퍼로 오디오 프레임을 전달합니다.
   - **Core 1:** 10 × 128-tap `dsps_fir_f32`(ESP32-S3 `_aes3` 가속) HRTF 컨볼루션, LFE `-3 dB` 믹싱, 소프트 클리핑 보호 및 I2S DMA 출력을 전담합니다.
