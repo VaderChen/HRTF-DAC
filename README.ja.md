@@ -2,7 +2,7 @@
 
 [繁體中文](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
-**Arduino Nano ESP32 (ESP32-S3)** をドライバ不要の **5.1ch USB オーディオデバイス (UAC2, 44.1 kHz / 16-bit)** として動作させ、`esp-dsp` のハードウェア最適化により **10 本の 128-tap HRTF 畳み込み** をリアルタイム実行し、3D 立体音響の 2ch ステレオへダウンミックスするファームウェアです。**ローカル PCM5102A DAC + 128×64 I2C OLED メーター版** と **2 台構成の Wi-Fi ロスレス伝送版** の両方を収録しています。
+**Arduino Nano ESP32 (ESP32-S3)** をドライバ不要の **5.1ch USB オーディオデバイス (UAC2, 44.1 kHz / 16-bit)** として動作させ、`esp-dsp` のハードウェア最適化により **最大 224-tap × 10 本のマルチプロファイル HRTF 畳み込み + 4×4 Householder FDN 空間残響** をリアルタイム実行し（標準の Ultra-HD モードで Core 1 演算能力の **90% 以上**を引き出しつつ、従来の 128-tap クラシックモードも保持）、自然な頭外 3D 立体音響の 2ch ステレオへダウンミックスするファームウェアです。**ローカル PCM5102A DAC + 128×64 I2C OLED メーター版** と **2 台構成の Wi-Fi ロスレス伝送版** の両方を収録しています。
 
 <p align="center">
   <img src="assets/macos_51_setup.jpg" alt="macOS Audio MIDI 設定で ESP32 5.1 HRTF Audio が 5.1 サラウンドとして認識された画面" width="540">
@@ -26,18 +26,19 @@
 │   ├── tx_usb_hrtf_wifi/               # 送信側 (TX): ESP32-S3 UAC2 5.1 -> HRTF -> ユニキャスト UDP
 │   └── rx_wifi_dac/                    # 受信側 (RX): ESP32/S3 -> Jitter Buffer + ASRC -> PCM5102A
 └── tools/
-    └── kemar_to_header.py              # MIT KEMAR WAV -> 128-tap hrir_coeffs.h 変換スクリプト
+    ├── generate_hrir_profiles.py       # MIT 512-tap マスター全球面 DF-EQ / 球体回折 -> 5 種 224-tap HRIR 生成ツール
+    └── kemar_to_header.py              # 旧版単一モデル KEMAR WAV 変換スクリプト
 ```
 
 ## 主な特徴
 
 - **ドライバ不要の UAC2 5.1 + CDC 複合デバイス:** Windows 10/11 および macOS に接続するだけで **6 チャンネル 5.1 サラウンド（FL, FR, FC, LFE, SL, SR / 44.1 kHz / 16-bit PCM）** として認識され、同時に **USB CDC デバッグシリアルポート** も利用できます。
   > **サンプリングレート上限について：** ESP32-S3 は USB 1.1 Full-Speed（12 Mbps、Isochronous 上限 1023 bytes/ms）のみ搭載しているため、6ch 5.1 の実用上限は **48 kHz / 16-bit** です。**48 kHz を超えるサンプリングレート（96 kHz / 192 kHz 5.1 など）** へ拡張する場合は、ネイティブ **USB 2.0 High-Speed（480 Mbps）** を備えた **ESP32-P4** などのチップの使用を推奨します。
-  > **現状：** `usb_device_uac` コンポーネントはホストに 44.1 kHz の単一レートのみを通知するため、48 kHz 切替コードはまだ有効ではありません。PI 制御と 4 点 cubic Hermite ステレオリサンプリングによる双方向クロックドリフト補償（±5000 ppm）を実装済みで、I2S/PDM 出力と USB ホスト間のクロック差を自動で吸収します。
-- **FreeRTOS デュアルコア分担:**
+  > **現状：** `usb_device_uac` コンポーネントはホストに 44.1 kHz の単一レートのみを通知するため、48 kHz 切替コードはまだ有効ではありません。PI 制御と **6 点 5 次 Lagrange（Ultra モード、>96 dB SNR）／4 点 cubic Hermite（Classic 保持モード）** ステレオリサンプリングによる双方向クロックドリフト補償（±5000 ppm）を実装済みで、I2S/PDM 出力と USB ホスト間のクロック差を自動で吸収します。
+- **FreeRTOS デュアルコア分担（Core 1 >90% フル演算モード + クラシックモード保持）:**
   - **Core 0:** TinyUSB UAC2 受信、CDC 対話コマンド、OLED 15 FPS 描画（または Wi-Fi UDP 送信）を担当し、C11 Atomic ロックフリー・リングバッファ経由でフレームを受け渡し。
-  - **Core 1:** 10 × 128-tap `dsps_fir_f32`（ESP32-S3 `_aes3` 最適化）マルチプロファイル HRTF 畳み込み（**MIT KEMAR 拡散音場等化 + 低域補償 `KDF+`**、**Brown-Duda 球体頭部回折モデル `SPHR`**、**素の KEMAR-DF `KRAW`**）、**両耳非相関初期反射ルーム外在化**（頭内定位の解消）、**120 Hz 2 次 Butterworth サブウーファー LPF**、音場幅・高域トーンチルト調整、ソフトクリップ保護、クロックドリフト補償および I2S DMA 出力を専任処理。
-- **128×64 I2C OLED ダッシュボード:** 選択中の HRTF モデル（`KDF+` / `SPHR` / `KRAW` / `BYPS` / `MUTE`）、サンプリングレート、音量、Core 1 CPU 負荷、およびピークホールド付き 6ch リアルタイム VU メーターを表示（OLED 未接続時も自動でヘッドレス動作）。
+  - **Core 1:** 最大 **224-tap（5.08 ms）** × 10 本の `dsps_fir_f32`（ESP32-S3 `_aes3` SIMD 最適化）5 プロファイル HRTF 畳み込み（MIT 512-sample マスター 710 方向全球面拡散音場等化による **DB-061 標準耳介 `K-HD`**・**DB-065 大型耳介 `KLRG`**、**224-tap Brown-Duda 球体回折+胴体反射 `SPHR`**、および従来の 128-tap **`KDF+`**・**`KRAW`** を保持）、**8 タップ非対称初期反射 + 4×4 Householder ユニタリ FDN 拡散残響**（頭内定位の解消）、**120 Hz 4 次 Linkwitz-Riley（24 dB/oct）サブウーファー LPF**、**150 Hz 低域位相固定型空間幅制御**、高域トーンチルト、ソフトクリップ保護、6 点 Lagrange リサンプリングを専任処理。閉ループ負荷ガバナにより標準で Core 1 負荷を **91.2%〜95.2%** に自動ロック（過負荷防止ガード付きで音切れゼロ）しつつ、`n` コマンドで従来の ~62% 負荷 Classic モードへいつでも切り替え可能です。
+- **128×64 I2C OLED ダッシュボード:** 選択中の HRTF モデル（`K-HD` / `KLRG` / `SPHR` / `KDF+` / `KRAW` / `BYPS` / `MUTE`）、サンプリングレート、音量、Core 1 CPU 負荷、およびピークホールド付き 6ch リアルタイム VU メーターを表示（OLED 未接続時も自動でヘッドレス動作）。
 - **Bambu Studio 対応 3D プリントケース:** サポート不要・完全水密な [std_local_dac_enclosure_bambu.3mf](std_local_dac/hardware/enclosure/std_local_dac_enclosure_bambu.3mf) をそのまま Bambu Studio でスライス可能。
 - **Wi-Fi ロスレス伝送 (`ext_wifi_lossless` — 🚧 開発中・実機未テスト):** 1.43–1.54 Mbps 非圧縮ステレオ PCM（44.1 / 48 kHz 自動同期）をユニキャスト UDP で低遅延送信し、受信側の PI 制御ソフトウェア ASRC でクロックドリフトを補償します。*※ ビルド検証済みですが、2 台の実機での無線テストは未実施です。*
 
@@ -73,17 +74,18 @@ idf.py build flash
 **ボタン不要の書き込み**：`pio run -t upload` はまず CDC シリアルポートを 1200 bps で開閉し、ファームウェアが Arduino DFU に再起動してから書き込みます（`std_local_dac/scripts/dfu_auto.py`）。ファームウェアがハングしたりポートが見えない場合は、**RST を 1 回押し、オンボードの青色 LED が点灯している間（約 0.9 秒）にもう一度押す**と DFU に入ります。最終手段は `B1` を `GND` に短絡して RST を押し、ESP32-S3 ROM ダウンロードモードで esptool により app パーティション `0x10000` に書き込みます。
 
 ### USB CDC リアルタイム音質調整・デバッグコマンド (115200 bps)
-- **HRTF アルゴリズム・空間音響チューニング：**
-  - `v`：HRTF モデル切替（`0: KEMAR-DF+ 拡散音場+低域補償` → `1: Spherical Hi-Fi 球体頭部回折` → `2: KEMAR-DF Raw`）
+- **HRTF アルゴリズム・演算ティア・空間音響チューニング：**
+  - `v`：5 種類の HRTF モデル切替（`1: KEMAR Ultra-HD Std 標準耳介` → `2: KEMAR Ultra-HD Large 大型耳介` → `3: Spherical Hi-Fi Ultra` → `4: KEMAR-DF+ Classic 保持` → `5: KEMAR-DF Raw Classic 保持`）
+  - `n`：DSP 演算ティア切替（`Ultra-HD >90% 自動ロック 192~224t + 4×4 FDN + LR4 + 6点 Lagrange` → `Extreme 固定 224t` → `Classic ~62% 従来保持 128t + 4-tap ER + 4点 Hermite`）
   - `b`：**HRTF 3D** / **標準 5.1 ダウンミックス Bypass** をリアルタイム切替（A/B 比較）
-  - `e`：空間外在化／初期反射レベル切替（`Off` / `Studio -16dB` / `Cinema -12dB` / `Hall -8.5dB`、頭内定位を軽減）
-  - `w`：音場幅／クロスフィード切替（`75% Narrow` / `100% Natural` / `125% Wide` / `150% Ultra`）
+  - `e`：空間外在化＆4×4 Householder FDN 残響切替（`Off` / `Studio RT60~0.24s` / `Cinema RT60~0.48s` / `Hall RT60~0.85s`）
+  - `w`：音場幅／クロスフィード切替（`75% Narrow` / `100% Natural` / `125% Wide` / `150% Ultra`、Ultra 時は 150 Hz 低域位相固定）
   - `c`：センター音声（FC）ゲイン切替（`-3 dB` / `0 dB` / `+3 dB` / `+6 dB`）
   - `s`：リアサラウンド（SL/SR）ゲイン切替（`-3 dB` / `0 dB` / `+3 dB` / `+6 dB`）
-  - `l`：サブウーファー（SW、120 Hz LPF 内蔵）ゲイン切替（`Off` / `-6 dB` / `-3 dB` / `0 dB` / `+3 dB`）
+  - `l`：サブウーファー（SW、120 Hz LR4 24 dB/oct LPF 内蔵）ゲイン切替（`Off` / `-6 dB` / `-3 dB` / `0 dB` / `+3 dB`）
   - `k`：高域トーンチルト切替（`Neutral 0dB` / `Warm -3dB` / `Airy +3dB`）
-  - `x`：現在の全 HRTF パラメータ一覧を表示
-  - `0`：全 HRTF パラメータを推奨初期値にリセット
+  - `x`：現在の全 HRTF パラメータおよび有効 FIR タップ数を表示
+  - `0`：全 HRTF パラメータを推奨初期値（`Ultra >90%` + `KEMAR Ultra-HD Std`）にリセット
 - **ハードウェア・システム診断：**
   - `h`：コマンド一覧を表示
   - `t`：内蔵 5.1ch セルフテスト音を再生
@@ -104,14 +106,16 @@ afplay audio/ChID-BLITS-EBU-Narration.mp4
 
 OLED の `FL FR FC SW SL SR` VU メーターが読み上げ順に振れます。
 
-## 内蔵マルチプロファイル HRIR と再生成ツール
+## 内蔵 5 プロファイル 224-tap HRIR と再生成ツール
 
-MIT Media Lab 公式の **拡散音場等化済み KEMAR (`diffuse.zip`)** および **Brown-Duda 球体頭部回折モデル**から生成した 3 種類の 128-tap HRIR を標準搭載しています（`tools/generate_hrir_profiles.py` で生成）。独自の KEMAR `elev0/` ディレクトリから再生成する場合：
+MIT Media Lab **512-sample 無響室マスター KEMAR (`full.zip`、710 方向全球面拡散音場等化、DB-061 標準耳介および DB-065 大型耳介)**、**224-tap Brown-Duda 球体頭部＋胴体回折モデル**、および従来の **MIT `diffuse.zip` 128-tap** から生成した 5 種類の HRIR を標準搭載しています（`esp-dsp` 時間反転 SIMD 形式）。再生成する場合：
 
 ```bash
 python3 tools/generate_hrir_profiles.py \
-  --kemar-dir /path/to/diffuse/elev0 \
-  --out std_local_dac/main/hrir_coeffs.h
+  --full-dir /path/to/kemar_full \
+  --diffuse-dir /path/to/diffuse/elev0 \
+  --out std_local_dac/main/hrir_coeffs.h \
+  --out-wifi-128 ext_wifi_lossless/tx_usb_hrtf_wifi/main/hrir_coeffs.h
 ```
 
 ## ライセンス

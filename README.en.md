@@ -2,7 +2,7 @@
 
 [繁體中文](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
-Turn an **Arduino Nano ESP32 (ESP32-S3)** into a driverless **5.1-channel USB Audio Class 2.0 (UAC2) sound card (44.1 kHz / 16-bit)** with real-time on-chip **10 × 128-tap HRTF binaural convolution** accelerated by `esp-dsp`. Includes both a **local PCM5102A DAC + 128×64 I2C OLED dashboard** build and a **dual-board lossless Wi-Fi UDP audio** extension.
+Turn an **Arduino Nano ESP32 (ESP32-S3)** into a driverless **5.1-channel USB Audio Class 2.0 (UAC2) sound card (44.1 kHz / 16-bit)** with real-time on-chip **10 × up-to-224-tap multi-profile HRTF binaural convolution + 4×4 Householder FDN room reverb** accelerated by `esp-dsp` (default Ultra-HD tier dynamically harnesses **>90% Core 1 DSP compute**, while preserving the classic 128-tap mode). Includes both a **local PCM5102A DAC + 128×64 I2C OLED dashboard** build and a **dual-board lossless Wi-Fi UDP audio** extension.
 
 <p align="center">
   <img src="assets/macos_51_setup.jpg" alt="macOS Audio MIDI Setup recognizing ESP32 5.1 HRTF Audio as 5.1 Surround" width="540">
@@ -26,18 +26,19 @@ Turn an **Arduino Nano ESP32 (ESP32-S3)** into a driverless **5.1-channel USB Au
 │   ├── tx_usb_hrtf_wifi/               # TX (ESP32-S3): USB 5.1 -> HRTF -> Lossless UDP stream
 │   └── rx_wifi_dac/                    # RX (ESP32/S3): Jitter Buffer + ASRC -> PCM5102A DAC
 └── tools/
-    └── kemar_to_header.py              # MIT KEMAR WAV -> 128-tap hrir_coeffs.h converter
+    ├── generate_hrir_profiles.py       # MIT 512-tap Master True DF-EQ / Spherical -> 5-profile 224-tap HRIR generator
+    └── kemar_to_header.py              # Legacy single-profile KEMAR WAV converter
 ```
 
 ## Key Features
 
 - **Driverless UAC2 5.1 + CDC Composite:** Plug-and-play on Windows 10/11 and macOS as a **6-channel 5.1 surround device (FL, FR, FC, LFE, SL, SR) at 44.1 kHz / 16-bit PCM**, alongside a **USB CDC virtual serial console**.
   > **Sample Rate Hardware Note:** ESP32-S3 only provides USB 1.1 Full-Speed (12 Mbps, 1023 bytes/ms max isochronous packet), capping reliable 6-channel 5.1 streaming at **48 kHz / 16-bit**. To exceed **48 kHz (e.g., 96 kHz / 192 kHz 5.1)**, a chip with native **USB 2.0 High-Speed (480 Mbps)** such as **ESP32-P4** is recommended.
-  > **Current status:** the `usb_device_uac` component advertises a single 44.1 kHz rate to the host, so the 48 kHz switching code is not active yet. Bidirectional clock-drift compensation (PI-controlled 4-point cubic Hermite stereo resampling, ±5000 ppm) is built in to absorb clock mismatch between I2S/PDM output and the USB host.
-- **Dual-Core FreeRTOS Architecture:**
+  > **Current status:** the `usb_device_uac` component advertises a single 44.1 kHz rate to the host, so the 48 kHz switching code is not active yet. Bidirectional clock-drift compensation — PI-controlled **6-point 5th-order Lagrange (Ultra tier, >96 dB SNR) / 4-point cubic Hermite (preserved Classic tier)** stereo resampling (±5000 ppm) — is built in to absorb clock mismatch between I2S/PDM output and the USB host.
+- **Dual-Core FreeRTOS Architecture (>90% Core 1 Ultra-HD Compute + Preserved Classic Mode):**
   - **Core 0:** TinyUSB UAC2 reception, CDC interactive CLI, 15 FPS OLED rendering (or Wi-Fi UDP TX), feeding audio frames through a C11 atomic lock-free SPSC ring buffer.
-  - **Core 1:** Dedicated real-time DSP running 10 × 128-tap `dsps_fir_f32` (ESP32-S3 `_aes3` accelerated) multi-profile HRTF convolution (**MIT KEMAR Diffuse-Field + Bass Compensation `KDF+`**, **Brown-Duda Spherical Head Model `SPHR`**, and **Raw KEMAR-DF `KRAW`**), **binaural decorrelated early-reflection room externalizer**, **120 Hz 2nd-order Butterworth subwoofer LPF**, spatial width & high-frequency tone tilt controls, soft-clipping protection, clock-drift resampling, and I2S DMA output.
-- **128×64 I2C OLED Dashboard:** Displays active HRTF profile (`KDF+` / `SPHR` / `KRAW` / `BYPS` / `MUTE`), sample rate, volume, Core 1 DSP load, and 6-channel real-time horizontal VU meters with peak-hold indicators (gracefully runs headless if no OLED is attached).
+  - **Core 1:** Dedicated real-time DSP running 10 × up-to-**224-tap (5.08 ms)** `dsps_fir_f32` (ESP32-S3 `_aes3` SIMD accelerated) 5-profile HRTF convolution — **MIT 512-sample Master 710-direction True Spherical Diffuse-Field EQ for DB-061 Standard Pinna (`K-HD`)** and **DB-065 Large Pinna (`KLRG`)**, **224-tap Brown-Duda Spherical Head + Torso Model (`SPHR`)**, plus preserved 128-tap **`KDF+`** and **`KRAW`** classic profiles — paired with **8-tap asymmetric lateral early reflections + 4×4 Householder unitary FDN late diffuse room reverb**, **120 Hz 4th-order Linkwitz-Riley (24 dB/oct) subwoofer crossover**, **150 Hz bass-anchored spatial width**, high-frequency tone tilt, soft-clipping protection, and 6-point Lagrange drift resampling. A closed-loop compute governor locks Core 1 in the **91.2%–95.2%** sweet spot with automatic anti-overload protection (zero dropouts), while command `n` lets you switch live to the ~62%-load 128-tap Classic pipeline anytime.
+- **128×64 I2C OLED Dashboard:** Displays active HRTF profile (`K-HD` / `KLRG` / `SPHR` / `KDF+` / `KRAW` / `BYPS` / `MUTE`), sample rate, volume, Core 1 DSP load, and 6-channel real-time horizontal VU meters with peak-hold indicators (gracefully runs headless if no OLED is attached).
 - **Bambu Studio 3D-Printable Enclosure:** Ready-to-slice, support-free, 100% watertight [std_local_dac_enclosure_bambu.3mf](std_local_dac/hardware/enclosure/std_local_dac_enclosure_bambu.3mf) plus parametric [enclosure.scad](std_local_dac/hardware/enclosure/enclosure.scad).
 - **Lossless Wi-Fi Audio (`ext_wifi_lossless` — 🚧 WIP / Untested on Hardware):** 1.43–1.54 Mbps uncompressed stereo PCM (44.1 / 48 kHz auto-synced) over unicast UDP (`WIFI_PS_NONE` + WMM Voice QoS), paired with a PI-controlled software ASRC on the receiver. *Note: Build-verified, but not yet tested on dual physical boards.*
 
@@ -73,17 +74,18 @@ idf.py build flash
 **Button-free upload**: `pio run -t upload` first opens the CDC port at 1200 bps; the firmware reboots into the Arduino DFU bootloader and the upload proceeds (`std_local_dac/scripts/dfu_auto.py`). If the firmware hangs or the port is gone, **press RST once, then press it again while the onboard blue LED is lit (~0.9 s)** to enter DFU. Last resort: short `B1` to `GND` and press RST for ESP32-S3 ROM download mode, then write the app partition at `0x10000` with esptool.
 
 ### USB CDC Interactive Tuning & Debug Commands (115200 bps)
-- **Real-Time HRTF Algorithm & Psychoacoustic Tuning:**
-  - `v`: Cycle HRTF algorithm profile (`0: KEMAR-DF+ Bass-Compensated` → `1: Spherical Hi-Fi Brown-Duda` → `2: KEMAR-DF Raw`)
+- **Real-Time HRTF Algorithm, Compute Tier & Psychoacoustic Tuning:**
+  - `v`: Cycle 5 HRTF algorithm profiles (`1: KEMAR Ultra-HD Std DB-061` → `2: KEMAR Ultra-HD Large DB-065` → `3: Spherical Hi-Fi Ultra` → `4: KEMAR-DF+ Classic` → `5: KEMAR-DF Raw Classic`)
+  - `n`: Cycle DSP compute tier (`Ultra-HD >90% Adaptive 192~224t + 4×4 FDN + LR4 + 6pt-Lagrange` → `Extreme Fixed 224t` → `Classic ~62% Preserved 128t + 4-tap ER + 4pt-Hermite`)
   - `b`: Toggle **HRTF 3D** vs. **Standard 5.1 Downmix Bypass** (instant A/B comparison)
-  - `e`: Cycle room externalization / early reflections (`Off` / `Studio -16dB` / `Cinema -12dB` / `Hall -8.5dB` to eliminate in-head localization)
-  - `w`: Cycle spatial width / crossfeed (`75% Narrow` / `100% Natural` / `125% Wide` / `150% Ultra`)
+  - `e`: Cycle room externalization & 4×4 Householder FDN reverb (`Off` / `Studio RT60~0.24s` / `Cinema RT60~0.48s` / `Hall RT60~0.85s`)
+  - `w`: Cycle spatial width / crossfeed (`75% Narrow` / `100% Natural` / `125% Wide` / `150% Ultra`, 150 Hz bass-anchored in Ultra tier)
   - `c`: Cycle Center dialogue (`FC`) level (`-3 dB` / `0 dB` / `+3 dB` / `+6 dB`)
   - `s`: Cycle Surround (`SL/SR`) level (`-3 dB` / `0 dB` / `+3 dB` / `+6 dB`)
-  - `l`: Cycle Subwoofer (`SW`, with 120 Hz LPF) level (`Off` / `-6 dB` / `-3 dB` / `0 dB` / `+3 dB`)
+  - `l`: Cycle Subwoofer (`SW`, 120 Hz LR4 24 dB/oct crossover) level (`Off` / `-6 dB` / `-3 dB` / `0 dB` / `+3 dB`)
   - `k`: Cycle high-frequency tone tilt (`Neutral 0dB` / `Warm -3dB` / `Airy +3dB`)
-  - `x`: Print all current HRTF & spatial tuning parameters
-  - `0`: Reset all HRTF parameters to recommended defaults
+  - `x`: Print all current HRTF profiles, active FIR taps, and tuning parameters
+  - `0`: Reset all HRTF parameters to recommended defaults (`Ultra >90%` + `KEMAR Ultra-HD Std`)
 - **Hardware & System Diagnostics:**
   - `h`: Show command help
   - `t`: Run built-in 5.1 channel sine sweep self-test
@@ -104,14 +106,16 @@ afplay audio/ChID-BLITS-EBU-Narration.mp4
 
 The OLED `FL FR FC SW SL SR` VU meters should move one by one as each channel is announced.
 
-## Built-in Multi-Profile HRIRs & Custom Generation
+## Built-in 5-Profile 224-tap HRIRs & Custom Generation
 
-The firmware ships with three real-time switchable 128-tap HRIR profiles generated from MIT Media Lab's **Diffuse-Field Equalized KEMAR (`diffuse.zip`)** dataset and the **Brown-Duda physical spherical-head diffraction model** via `tools/generate_hrir_profiles.py`. To regenerate from a custom KEMAR `elev0/` directory:
+The firmware ships with five real-time switchable 224-tap / 128-tap HRIR profiles generated from MIT Media Lab's **512-sample anechoic master KEMAR (`full.zip`, 710-direction True Spherical Diffuse-Field EQ for both DB-061 Standard and DB-065 Large Pinnae)**, the **224-tap Brown-Duda spherical-head + torso diffraction model**, and the preserved **128-tap MIT `diffuse.zip`** profiles (formatted in `esp-dsp` time-reversed SIMD order). To regenerate:
 
 ```bash
 python3 tools/generate_hrir_profiles.py \
-  --kemar-dir /path/to/diffuse/elev0 \
-  --out std_local_dac/main/hrir_coeffs.h
+  --full-dir /path/to/kemar_full \
+  --diffuse-dir /path/to/diffuse/elev0 \
+  --out std_local_dac/main/hrir_coeffs.h \
+  --out-wifi-128 ext_wifi_lossless/tx_usb_hrtf_wifi/main/hrir_coeffs.h
 ```
 
 ## License

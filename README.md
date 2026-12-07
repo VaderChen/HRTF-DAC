@@ -2,7 +2,7 @@
 
 [繁體中文](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
-將 **Arduino Nano ESP32 (ESP32-S3)** 模擬為免驅動 **5.1 聲道 USB 音效卡 (UAC2, 44.1 kHz / 16-bit)**，於晶片內部透過 `esp-dsp` 硬體向量指令即時執行 **10 組 128-tap HRTF 卷積**，將 5.1 環繞音訊混音為具備 3D 空間感的 2 聲道立體聲，並支援**本地 PCM5102A DAC + 128×64 I2C OLED 儀表板**與**雙板 Wi-Fi 無損傳輸**兩種模式。
+將 **Arduino Nano ESP32 (ESP32-S3)** 模擬為免驅動 **5.1 聲道 USB 音效卡 (UAC2, 44.1 kHz / 16-bit)**，於晶片內部透過 `esp-dsp` 硬體向量指令即時執行 **10 組最高 224-tap 高解析度多模型 HRTF 卷積 + 4×4 Householder FDN 空間殘響**（預設 Ultra-HD 模式動態發揮 >90% Core 1 算力，同時保留 128-tap 經典模式），將 5.1 環繞音訊混音為具備自然頭外 3D 空間感的 2 聲道立體聲，並支援**本地 PCM5102A DAC + 128×64 I2C OLED 儀表板**與**雙板 Wi-Fi 無損傳輸**兩種模式。
 
 <p align="center">
   <img src="assets/macos_51_setup.jpg" alt="macOS 音訊 MIDI 設定辨識為 ESP32 5.1 HRTF Audio 5.1 環繞音效" width="540">
@@ -26,18 +26,19 @@
 │   ├── tx_usb_hrtf_wifi/               # 發射端 (TX)：ESP32-S3 UAC2 5.1 -> HRTF -> 單播無損 UDP
 │   └── rx_wifi_dac/                    # 接收端 (RX)：ESP32/S3 -> Jitter Buffer + ASRC -> PCM5102A
 └── tools/
-    └── kemar_to_header.py              # MIT KEMAR WAV -> 128-tap hrir_coeffs.h 轉換腳本
+    ├── generate_hrir_profiles.py       # MIT 512-tap 母帶全球面 DF-EQ / 球面繞射 -> 5 組 224-tap HRIR 產生器
+    └── kemar_to_header.py              # 舊版單一模型 KEMAR WAV 轉換腳本
 ```
 
 ## 核心技術規格
 
 - **USB 複合裝置（免驅動）：** Windows 10/11 與 macOS 隨插即用辨識為 **6 聲道 5.1 環繞（FL, FR, FC, LFE, SL, SR）44.1 kHz / 16-bit PCM**，並同步提供 **USB CDC 虛擬除錯序列埠**。
   > **取樣率硬體限制說明：** ESP32-S3 僅具備 USB 1.1 Full-Speed（12 Mbps，單一 Isochronous 端點上限 1023 bytes/ms），6 聲道 5.1 實務最高可穩定支援至 **48 kHz / 16-bit**。若需提升至 **48 kHz 以上（如 96 kHz / 192 kHz 5.1）**，建議改用 **ESP32-P4** 等具備原生 **USB 2.0 High-Speed（480 Mbps）** 的晶片。
-  > **目前狀態：** `usb_device_uac` 元件只向主機回報 44.1 kHz 單一取樣率，48 kHz 切換程式尚未生效。已內建以 PI 控制器搭配 4 點 cubic Hermite 立體聲重取樣的雙向時脈漂移補償（±5000 ppm），自動吸收 I2S/PDM 與 USB 主機之間的時脈偏差。
-- **FreeRTOS 雙核心分工：**
+  > **目前狀態：** `usb_device_uac` 元件只向主機回報 44.1 kHz 單一取樣率，48 kHz 切換程式尚未生效。已內建以 PI 控制器搭配 **6 點 5 階 Lagrange（Ultra 模式，>96 dB SNR）／4 點 cubic Hermite（Classic 保留模式）** 立體聲重取樣的雙向時脈漂移補償（±5000 ppm），自動吸收 I2S/PDM 與 USB 主機之間的時脈偏差。
+- **FreeRTOS 雙核心分工（Core 1 >90% 滿載算力榨取 + 經典模式保留）：**
   - **Core 0：** TinyUSB UAC2 接收、CDC 互動指令、OLED 15 FPS 更新（或階段二 Wi-Fi UDP 傳輸），透過 C11 Atomic 無鎖環形緩衝區傳遞音訊幀。
-  - **Core 1：** 專責 10 組 128-tap `dsps_fir_f32`（ESP32-S3 `_aes3` 硬體加速）多模型 HRTF 卷積（內建 **MIT KEMAR 擴散場均衡 + 低頻繞射補償 `KDF+`**、**Brown-Duda 物理球面繞射 `SPHR`**、**原始 KEMAR `KRAW`** 三種演算法）、**雙耳去相關早期房間反射外化網路**（消除頭內效應）、**120 Hz 二階 Butterworth 重低音低通濾波**、音場寬度與高頻音色傾斜微調、軟限幅防溢位、時脈漂移重取樣與 I2S DMA 輸出。
-- **128×64 I2C OLED 即時儀表板：** 頂部顯示目前 HRTF 模型（`KDF+` / `SPHR` / `KRAW` / `BYPS` / `MUTE`）、取樣率、音量與 Core 1 負載；下方顯示 6 聲道即時水平 VU 表與峰值保持指標（未接螢幕時自動無螢幕運行）。
+  - **Core 1：** 專責 10 組最高 **224-tap（5.08 ms）** `dsps_fir_f32`（ESP32-S3 `_aes3` SIMD 硬體加速）五模型 HRTF 卷積——內建由 MIT 512-sample 母帶 710 方向全球面擴散場均衡計算之 **DB-061 標準耳廓 `K-HD`** 與 **DB-065 大耳廓 `KLRG`**、**224-tap Brown-Duda 物理球面繞射+軀幹反射 `SPHR`**，並完整保留既有 128-tap **`KDF+`** 與 **`KRAW`** 經典模型；搭配 **8 抽頭非對稱側牆早期反射 + 4×4 Householder 正交 FDN 漫射房間殘響**（徹底消除頭內效應）、**120 Hz 四階 Linkwitz-Riley（24 dB/oct）重低音分頻**、**150 Hz 低頻相位錨定音場寬度**、高頻音色傾斜、軟限幅防溢位與 6 點 Lagrange 漂移重取樣。內建**閉迴路算力調控器**，預設將 Core 1 穩定鎖定於 **91.2%–95.2%** 黃金滿載區間（並附即時防過載退階保護，確保零斷音），亦可隨時以 `n` 指令一鍵切回 ~62% 負載的 128-tap 經典管線。
+- **128×64 I2C OLED 即時儀表板：** 頂部顯示目前 HRTF 模型（`K-HD` / `KLRG` / `SPHR` / `KDF+` / `KRAW` / `BYPS` / `MUTE`）、取樣率、音量與 Core 1 負載；下方顯示 6 聲道即時水平 VU 表與峰值保持指標（未接螢幕時自動無螢幕運行）。
 - **拓竹 3D 列印外殼：** 提供免支撐、100% 封閉水密的 [std_local_dac_enclosure_bambu.3mf](std_local_dac/hardware/enclosure/std_local_dac_enclosure_bambu.3mf)，直接拖入 Bambu Studio 即可切片。
 - **雙板 Wi-Fi 無損傳輸（`ext_wifi_lossless` — 🚧 開發中／尚未實機測試）：** 1.43–1.54 Mbps 未壓縮立體聲 PCM（支援 44.1 kHz / 48 kHz 自動同步）單播 UDP（關閉省電模式 + WMM Voice 優先權），接收端內建 PI 控制器 + 軟體 ASRC 時脈漂移補償。*註：目前已通過編譯驗證，尚未於雙板實機上完成無線音訊測試。*
 
@@ -73,17 +74,18 @@ idf.py build flash
 **免按鈕燒錄**：`pio run -t upload` 會先以 1200 bps 開關一次 CDC 序列埠，韌體自動重開機進入 Arduino DFU 後再燒錄（`std_local_dac/scripts/dfu_auto.py`）。若韌體當掉或序列埠不見，**按一下 RST，趁板載藍燈亮起（約 0.9 秒）時再按一下**即可進入 DFU；最後手段是將 `B1` 短接 `GND` 後按 RST 進入 ESP32-S3 ROM 下載模式，以 esptool 寫入 app 分區 `0x10000`。
 
 ### USB CDC 互動調音與除錯指令（115200 bps）
-- **HRTF 演算法與聽感即時調校：**
-  - `v`：切換 HRTF 演算法模型（`0: KEMAR-DF+ 擴散場均衡+低頻補償` → `1: Spherical Hi-Fi 物理球面繞射` → `2: KEMAR-DF Raw`）
+- **HRTF 演算法、算力等級與聽感即時調校：**
+  - `v`：切換 5 組 HRTF 演算法模型（`1: KEMAR Ultra-HD Std 標準耳廓` → `2: KEMAR Ultra-HD Large 大耳廓` → `3: Spherical Hi-Fi Ultra 球面繞射` → `4: KEMAR-DF+ Classic 保留` → `5: KEMAR-DF Raw Classic 保留`）
+  - `n`：切換 DSP 算力與音質管線等級（`Ultra-HD >90% 動態鎖定 192~224t + 4×4 FDN + LR4 + 6點 Lagrange` → `Extreme 固定 224t` → `Classic ~62% 經典保留 128t + 4-tap ER + 4點 Hermite`）
   - `b`：即時切換 **HRTF 3D** / **傳統 5.1 降混 Bypass**（A/B 盲測）
-  - `e`：切換空間外化／早期房間反射（`Off` / `Studio -16dB` / `Cinema -12dB` / `Hall -8.5dB`，消除頭內效應）
-  - `w`：切換雙耳音場寬度／Crossfeed（`75% Narrow` / `100% Natural` / `125% Wide` / `150% Ultra`）
+  - `e`：切換空間外化與 4×4 Householder FDN 房間殘響（`Off` / `Studio RT60~0.24s` / `Cinema RT60~0.48s` / `Hall RT60~0.85s`）
+  - `w`：切換雙耳音場寬度／Crossfeed（`75% Narrow` / `100% Natural` / `125% Wide` / `150% Ultra`，Ultra 模式下具備 150 Hz 低頻相位錨定）
   - `c`：切換中置人聲（FC）增益（`-3 dB` / `0 dB` / `+3 dB` / `+6 dB`）
   - `s`：切換後環繞（SL/SR）增益（`-3 dB` / `0 dB` / `+3 dB` / `+6 dB`）
-  - `l`：切換重低音（SW，含 120 Hz 低通濾波）增益（`Off` / `-6 dB` / `-3 dB` / `0 dB` / `+3 dB`）
+  - `l`：切換重低音（SW，含 120 Hz LR4 24 dB/oct 分頻低通）增益（`Off` / `-6 dB` / `-3 dB` / `0 dB` / `+3 dB`）
   - `k`：切換高頻音色傾斜（`Neutral 0dB` / `Warm -3dB` / `Airy +3dB`，可補償 PDM RC 濾波高頻或柔化亮聲耳機）
-  - `x`：顯示目前所有 HRTF 演算法與調音參數狀態
-  - `0`：一鍵還原所有 HRTF 參數至預設最佳值
+  - `x`：顯示目前所有 HRTF 演算法、活躍 FIR 階數與調音參數狀態
+  - `0`：一鍵還原所有 HRTF 參數至預設最佳值（`Ultra >90%` + `KEMAR Ultra-HD Std`）
 - **硬體與系統診斷：**
   - `h`：顯示指令選單
   - `t`：播放內建 5.1 聲道自檢掃描音
@@ -104,14 +106,16 @@ afplay audio/ChID-BLITS-EBU-Narration.mp4
 
 OLED 的 `FL FR FC SW SL SR` VU 表應依朗讀順序逐一跳動。
 
-## 內建多模型 HRIR 與自訂匯入工具
+## 內建五模型 224-tap HRIR 與自訂匯入工具
 
-韌體已預設內建由 MIT Media Lab 官方 **Diffuse-Field Equalized KEMAR (`diffuse.zip`)** 與 **Brown-Duda 物理球面繞射模型**產生的三組 128-tap HRIR（由 `tools/generate_hrir_profiles.py` 產生，無須額外匯入即可獲得自然原音與準確 3D 定位）。若需重新生成或匯入自訂 KEMAR WAV 目錄：
+韌體已預設內建由 MIT Media Lab **512-sample 無響室母帶 (`full.zip`, 710 方向全球面擴散場均衡，涵蓋 DB-061 標準耳廓與 DB-065 大耳廓)**、**Brown-Duda 224-tap 物理球面繞射模型**以及保留經典 **MIT `diffuse.zip` 128-tap** 產生的五組 HRIR（以 `esp-dsp` 硬體加速時間反轉格式儲存）。若需重新生成：
 
 ```bash
 python3 tools/generate_hrir_profiles.py \
-  --kemar-dir /path/to/diffuse/elev0 \
-  --out std_local_dac/main/hrir_coeffs.h
+  --full-dir /path/to/kemar_full \
+  --diffuse-dir /path/to/diffuse/elev0 \
+  --out std_local_dac/main/hrir_coeffs.h \
+  --out-wifi-128 ext_wifi_lossless/tx_usb_hrtf_wifi/main/hrir_coeffs.h
 ```
 
 ## 授權條款

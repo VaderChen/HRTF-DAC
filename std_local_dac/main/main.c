@@ -456,12 +456,15 @@ static void dsp_i2s_task(void *pvParameters)
     static const int16_t    silence_block[DSP_BLOCK_FRAMES * AUDIO_OUT_CHANNELS] = {0};
     static drift_comp_t     s_drift;
 
+    s_drift.interp_mode = DRIFT_INTERP_LAGRANGE_6PT;
     drift_comp_reset(&s_drift, (float)RING_BUF_PREFILL_FRAMES);
 
     bool streaming = false;
     int64_t last_stat_us = esp_timer_get_time();
     int64_t dsp_accum_us = 0;
     uint32_t dsp_blocks  = 0;
+    int64_t gov_accum_us = 0;
+    uint32_t gov_blocks  = 0;
 
     ESP_LOGI(TAG, "DSP+I2S task started on Core %d", xPortGetCoreID());
 
@@ -523,6 +526,8 @@ static void dsp_i2s_task(void *pvParameters)
                 drift_comp_reset(&s_drift, (float)RING_BUF_PREFILL_FRAMES);
                 atomic_store_explicit(&s_drift_corr_ppm, 0.0f, memory_order_relaxed);
                 atomic_store_explicit(&s_drift_lvl_f, (float)RING_BUF_PREFILL_FRAMES, memory_order_relaxed);
+                gov_accum_us = 0;
+                gov_blocks   = 0;
                 streaming = true;
             } else {
                 size_t written = 0;
@@ -552,13 +557,31 @@ static void dsp_i2s_task(void *pvParameters)
         // 1. 從無鎖環形緩衝區讀取 64 幀 5.1 交錯 PCM
         rb_read_frames(&s_audio_rb, in_block, DSP_BLOCK_FRAMES);
 
-        // 2. 執行 10 組 128-tap HRTF FIR 卷積 + LFE 混音 + 飽和防溢位 + 立體聲時脈漂移重取樣
+        // 2. 執行 10 組高解析度 HRTF FIR 卷積 + 4x4 FDN 空間化 + LR4 重低音 + 6 點 Lagrange 時脈漂移重取樣
+        drift_comp_set_interp_mode(&s_drift,
+                                   (hrtf_engine_get_tier() == HRTF_TIER_CLASSIC)
+                                       ? DRIFT_INTERP_HERMITE_4PT
+                                       : DRIFT_INTERP_LAGRANGE_6PT);
+
         int64_t t0 = esp_timer_get_time();
         hrtf_engine_process_block(in_block, out_stereo, DSP_BLOCK_FRAMES);
         uint32_t out_frames = drift_comp_process(&s_drift, out_stereo, DSP_BLOCK_FRAMES,
                                                  avail, resampled_stereo, DRIFT_MAX_OUT_FRAMES);
-        dsp_accum_us += (esp_timer_get_time() - t0);
+        int64_t dt_us = esp_timer_get_time() - t0;
+        dsp_accum_us += dt_us;
         dsp_blocks++;
+        gov_accum_us += dt_us;
+        gov_blocks++;
+
+        // 每 256 個區塊 (~0.37 秒) 執行算力閉迴路調控：將 Ultra 模式鎖定於 91.2%~95.2% 並提供即時防過載保護
+        if (gov_blocks >= 256U) {
+            uint32_t cur_sr = atomic_load_explicit(&s_current_sr_hz, memory_order_relaxed);
+            float gov_avg_us = (float)gov_accum_us / (float)gov_blocks;
+            float budget_us  = ((float)DSP_BLOCK_FRAMES / (float)cur_sr) * 1e6f;
+            hrtf_engine_govern_compute((gov_avg_us / budget_us) * 100.0f, cur_sr);
+            gov_accum_us = 0;
+            gov_blocks   = 0;
+        }
 
         atomic_store_explicit(&s_drift_corr_ppm, s_drift.corr * 1e6f, memory_order_relaxed);
         atomic_store_explicit(&s_drift_lvl_f, s_drift.lvl_f, memory_order_relaxed);
@@ -581,8 +604,9 @@ static void dsp_i2s_task(void *pvParameters)
             uint8_t load_u8 = (cpu_load_pct > 99.0f) ? 99U : (uint8_t)cpu_load_pct;
             atomic_store_explicit(&s_ui_cpu_load_pct, load_u8, memory_order_relaxed);
 
-            ESP_LOGI(TAG, "[%s %" PRIu32 "Hz] RB:%4lu/%u (lvl_f:%.0f corr:%+.0fppm) | DSP:%.1fus (Core1 ~%.1f%%) | OVR:%lu UDR:%lu",
+            ESP_LOGI(TAG, "[%s/%ut %" PRIu32 "Hz] RB:%4lu/%u (lvl_f:%.0f corr:%+.0fppm) | DSP:%.1fus (Core1 ~%.1f%%) | OVR:%lu UDR:%lu",
                      hrtf_engine_get_bypass() ? "BYPASS" : hrtf_profile_short_tag(hrtf_engine_get_profile()),
+                     (unsigned)hrtf_engine_get_active_taps(),
                      cur_sr,
                      (unsigned long)rb_available_frames(&s_audio_rb),
                      (unsigned)RING_BUF_CAPACITY_FRAMES,
@@ -755,14 +779,23 @@ static void print_hrtf_params_status(void)
     ESP_LOGI(TAG, "  Mode / Profile [v/b] : %s%s",
              p.bypass ? "BYPASS (Standard 5.1 Downmix) | Selected: " : "",
              hrtf_profile_name(p.profile));
-    ESP_LOGI(TAG, "  Room External  [e]   : %s", hrtf_room_name(p.room));
-    ESP_LOGI(TAG, "  Spatial Width  [w]   : %.0f%%", p.stereo_width * 100.0f);
+    ESP_LOGI(TAG, "  Compute Tier   [n]   : %s | Active FIR: %u taps (%.2f ms)",
+             hrtf_tier_name(p.tier), (unsigned)p.active_taps, (float)p.active_taps / 44.1f);
+    ESP_LOGI(TAG, "  Room Acoustic  [e]   : %s%s",
+             hrtf_room_name(p.room),
+             (p.tier == HRTF_TIER_CLASSIC) ? " [4-tap Classic ER]" : " [8-tap ER + 4x4 Householder FDN]");
+    ESP_LOGI(TAG, "  Spatial Width  [w]   : %.0f%%%s",
+             p.stereo_width * 100.0f,
+             (p.tier == HRTF_TIER_CLASSIC) ? "" : " (150Hz Bass-Anchored)");
     ESP_LOGI(TAG, "  Center (FC)    [c]   : %+.1f dB (x%.2f)", fc_db, p.center_gain);
     ESP_LOGI(TAG, "  Surround SL/SR [s]   : %+.1f dB (x%.2f)", surr_db, p.surround_gain);
     if (p.lfe_gain <= 1e-4f) {
-        ESP_LOGI(TAG, "  Subwoofer (SW) [l]   : Off (120Hz LPF)");
+        ESP_LOGI(TAG, "  Subwoofer (SW) [l]   : Off (120Hz %s)",
+                 (p.tier == HRTF_TIER_CLASSIC) ? "12dB/oct LPF" : "LR4 24dB/oct LPF");
     } else {
-        ESP_LOGI(TAG, "  Subwoofer (SW) [l]   : %+.1f dB (x%.2f, 120Hz LPF)", lfe_db, p.lfe_gain);
+        ESP_LOGI(TAG, "  Subwoofer (SW) [l]   : %+.1f dB (x%.2f, 120Hz %s)",
+                 lfe_db, p.lfe_gain,
+                 (p.tier == HRTF_TIER_CLASSIC) ? "12dB/oct LPF" : "LR4 24dB/oct LPF");
     }
     ESP_LOGI(TAG, "  Tone Tilt      [k]   : %s", hrtf_tone_name(p.tone));
 }
@@ -771,17 +804,18 @@ static void print_cli_help(void)
 {
     ESP_LOGI(TAG, "=== CDC Debug & HRTF Tuning Commands ===");
     ESP_LOGI(TAG, "  [h] 顯示本說明");
-    ESP_LOGI(TAG, "  --- HRTF 演算法與聽感調校 ---");
-    ESP_LOGI(TAG, "  [v] 切換 HRTF 演算法模型 (KEMAR-DF+ / Spherical Hi-Fi / KEMAR-Raw)");
+    ESP_LOGI(TAG, "  --- HRTF 演算法、算力等級與聽感調校 ---");
+    ESP_LOGI(TAG, "  [v] 切換 5 組 HRTF 模型 (KEMAR-Ultra-Std / KEMAR-Ultra-Large / Spherical / KEMAR-DF+ / KEMAR-Raw)");
+    ESP_LOGI(TAG, "  [n] 切換 DSP 算力等級 (Ultra >90%% 動態滿載 / Extreme 224-tap / Classic ~62%% 經典保留)");
     ESP_LOGI(TAG, "  [b] 切換 HRTF 3D / 傳統 5.1 降混 Bypass (即時 A/B 盲測)");
-    ESP_LOGI(TAG, "  [e] 切換空間外化／早期房間反射 (Off / Studio / Cinema / Hall)");
+    ESP_LOGI(TAG, "  [e] 切換空間外化與 4x4 FDN 房間殘響 (Off / Studio / Cinema / Hall)");
     ESP_LOGI(TAG, "  [w] 切換音場寬度／Crossfeed (75%% Narrow / 100%% Natural / 125%% Wide / 150%% Ultra)");
     ESP_LOGI(TAG, "  [c] 切換中置人聲 FC 增益 (-3dB / 0dB / +3dB / +6dB)");
     ESP_LOGI(TAG, "  [s] 切換後環繞 SL/SR 增益 (-3dB / 0dB / +3dB / +6dB)");
-    ESP_LOGI(TAG, "  [l] 切換重低音 SW 增益 (Off / -6dB / -3dB / 0dB / +3dB，含 120Hz 低通)");
+    ESP_LOGI(TAG, "  [l] 切換重低音 SW 增益 (Off / -6dB / -3dB / 0dB / +3dB，含 120Hz LR4 分頻)");
     ESP_LOGI(TAG, "  [k] 切換高頻音色傾斜 (Neutral 0dB / Warm -3dB / Airy +3dB)");
-    ESP_LOGI(TAG, "  [x] 顯示目前所有 HRTF 參數狀態");
-    ESP_LOGI(TAG, "  [0] 一鍵還原所有 HRTF 參數至預設最佳值");
+    ESP_LOGI(TAG, "  [x] 顯示目前所有 HRTF 參數與活躍 FIR 階數狀態");
+    ESP_LOGI(TAG, "  [0] 一鍵還原所有 HRTF 參數至預設最佳值 (Ultra >90%% + KEMAR Ultra-Std)");
     ESP_LOGI(TAG, "  --- 硬體與系統診斷 ---");
     ESP_LOGI(TAG, "  [t] 執行 5.1 聲道內建自檢掃描音");
     ESP_LOGI(TAG, "  [m] 顯示 6 聲道輸入即時峰值電平 (dBFS)");
@@ -888,7 +922,16 @@ static void cdc_cli_task(void *pvParameters)
                     if (hrtf_engine_get_bypass()) {
                         hrtf_engine_set_bypass(false);
                     }
-                    ESP_LOGI(TAG, "HRTF Profile -> [%u] %s", (unsigned)next_p, hrtf_profile_name(next_p));
+                    ESP_LOGI(TAG, "HRTF Profile -> [%u/%u] %s",
+                             (unsigned)next_p + 1U, (unsigned)HRTF_PROFILE_MAX, hrtf_profile_name(next_p));
+                    break;
+                }
+
+                case 'n':
+                case 'N': {
+                    hrtf_compute_tier_t next_tier = (hrtf_compute_tier_t)((hrtf_engine_get_tier() + 1U) % HRTF_TIER_MAX);
+                    hrtf_engine_set_tier(next_tier);
+                    ESP_LOGI(TAG, "DSP Compute Tier -> %s", hrtf_tier_name(next_tier));
                     break;
                 }
 

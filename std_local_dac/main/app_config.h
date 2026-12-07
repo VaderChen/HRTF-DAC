@@ -26,7 +26,10 @@
 // 2. HRTF DSP 參數設定
 // =============================================================================
 #define HRTF_DIR_CHANNELS           5U      // FL, FR, FC, SL, SR (不含 LFE)
-#define HRTF_FIR_TAPS               128U    // 每組 HRIR 濾波器長度 (128 taps @ 44.1kHz ≈ 2.9ms)
+#define HRTF_FIR_MAX_TAPS           224U    // 最大 HRIR 濾波器長度 (224 taps @ 44.1kHz ≈ 5.08ms，完整涵蓋耳廓與軀幹反射)
+#define HRTF_FIR_ULTRA_TAPS         192U    // Ultra >90% 算力模式預設起始長度 (自動鎖定 91.5%~95.0% 區間，上限 224 taps)
+#define HRTF_FIR_CLASSIC_TAPS       128U    // Classic 經典模式長度 (128 taps @ 44.1kHz ≈ 2.90ms)
+#define HRTF_FIR_TAPS               HRTF_FIR_MAX_TAPS
 #define DSP_BLOCK_FRAMES            64U     // 每次 DSP 批次處理幀數 (64 frames ≈ 1.45ms)
 
 // LFE 重低音混音增益 (-3.0 dB ≈ 0.7079) 與整體輸出安全餘裕 (-6.0 dB = 0.50)
