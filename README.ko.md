@@ -1,0 +1,82 @@
+# ESP32-5.1-HRTF-USB-DAC
+
+[繁體中文](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
+
+**Arduino Nano ESP32 (ESP32-S3)** 를 드라이버 설치가 필요 없는 **5.1채널 USB 오디오 장치(UAC2, 44.1 kHz / 16-bit)** 로 에뮬레이션하고, `esp-dsp` 하드웨어 가속을 통해 **10개의 128-tap HRTF 컨볼루션**을 실시간으로 연산하여 3D 입체 음향 2채널 스테레오로 믹싱하는 프로젝트입니다. **로컬 PCM5102A DAC + 128×64 I2C OLED 대시보드 버전**과 **듀얼 보드 Wi-Fi 무손실 전송 버전**을 모두 포함합니다.
+
+<p align="center">
+  <img src="std_local_dac/hardware/wiring_diagram.svg" alt="std_local_dac Wiring Diagram" width="820">
+</p>
+
+## 프로젝트 구조
+
+```text
+.
+├── std_local_dac/                      # [1단계] 로컬 DAC 검증 버전 (단일 보드 + OLED + 케이스)
+│   ├── main/                           # UAC2 5.1 + CDC 복합 장치, HRTF DSP, I2S DAC, OLED VU 미터
+│   ├── test_host/                      # 호스트 C 단위 테스트 (링 버퍼, ITD/ILD, 클리핑 보호)
+│   └── hardware/
+│       ├── wiring_diagram.svg / .md    # 벡터 배선도 및 연결 가이드
+│       └── enclosure/                  # Bambu Studio 전용 .3mf 케이스 + OpenSCAD 원본
+├── ext_wifi_lossless/                  # [2단계] Wi-Fi 무손실 무선 전송 버전 (SoftAP + UDP)
+│   ├── tx_usb_hrtf_wifi/               # 송신기(TX): ESP32-S3 UAC2 5.1 -> HRTF -> 유니캐스트 UDP
+│   └── rx_wifi_dac/                    # 수신기(RX): ESP32/S3 -> Jitter Buffer + ASRC -> PCM5102A
+└── tools/
+    └── kemar_to_header.py              # MIT KEMAR WAV -> 128-tap hrir_coeffs.h 변환 스크립트
+```
+
+## 주요 기능
+
+- **무드라이버 UAC2 5.1 + CDC 복합 장치:** Windows 10/11 및 macOS에 연결하면 **6채널 5.1 서라운드(FL, FR, FC, LFE, SL, SR / 44.1 kHz / 16-bit PCM)** 사운드 카드로 즉시 인식되며 **USB CDC 디버그 시리얼 포트**도 함께 제공합니다.
+- **FreeRTOS 듀얼 코어 분산 처리:**
+  - **Core 0:** TinyUSB UAC2 수신, CDC 대화형 명령, OLED 15 FPS 갱신(또는 Wi-Fi UDP 송신)을 담당하며 C11 Atomic 락프리 링 버퍼로 오디오 프레임을 전달합니다.
+  - **Core 1:** 10 × 128-tap `dsps_fir_f32`(ESP32-S3 `_aes3` 가속) HRTF 컨볼루션, LFE `-3 dB` 믹싱, 소프트 클리핑 보호 및 I2S DMA 출력을 전담합니다.
+- **128×64 I2C OLED 실시간 대시보드:** 동작 모드(`HRTF3D` / `BYPASS` / `MUTE`), 볼륨, Core 1 CPU 부하 및 피크 홀드 기능이 포함된 6채널 수평 VU 미터를 표시합니다(OLED 미연결 시에도 자동으로 정상 동작).
+- **Bambu Studio 3D 프린팅 케이스:** 서포트 없이 바로 출력 가능한 100% 수밀 [std_local_dac_enclosure_bambu.3mf](std_local_dac/hardware/enclosure/std_local_dac_enclosure_bambu.3mf) 파일과 OpenSCAD 원본을 제공합니다.
+- **Wi-Fi 무손실 전송(`ext_wifi_lossless`):** 1.43 Mbps 무압축 스테레오 PCM을 유니캐스트 UDP로 저지연 전송하며, 수신단의 PI 제어 소프트웨어 ASRC로 양단 클럭 드리프트로 인한 잡음을 제거합니다.
+
+## 하드웨어 배선 (`std_local_dac`)
+
+자세한 내용은 [wiring_diagram.md](std_local_dac/hardware/wiring_diagram.md)를 참고하세요:
+
+| Arduino Nano ESP32 | ESP32-S3 GPIO | 연결 모듈 | 핀 | 비고 |
+| :--- | :--- | :--- | :--- | :--- |
+| `3.3V` / `GND` | Power | PCM5102A + OLED | `VCC` / `GND` | PCM5102A의 **`SCK`는 반드시 `GND`에 연결** |
+| `D2` / `D3` / `D4` | `GPIO 5` / `6` / `7` | PCM5102A DAC | `BCK` / `LCK` / `DIN` | 44.1 kHz / 16-bit I2S 스테레오 |
+| `A4` / `A5` | `GPIO 11` / `12` | 128×64 OLED | `SDA` / `SCL` | I2C 400 kHz, 주소 `0x3C` |
+
+## 빌드 및 플래싱
+
+**ESP-IDF (v5.x / v6.x)** 또는 **PlatformIO**를 지원합니다:
+
+```bash
+# PlatformIO로 빌드 및 Arduino Nano ESP32 플래싱 (DFU)
+cd std_local_dac
+pio run -t upload
+
+# 네이티브 ESP-IDF 사용 시
+idf.py set-target esp32s3
+idf.py build flash
+```
+
+### USB CDC 디버그 명령어 (115200 bps)
+- `h`: 명령어 도움말 표시
+- `b`: **HRTF 3D** / **표준 5.1 다운믹스 Bypass** 실시간 전환 (A/B 비교)
+- `t`: 내장 5.1채널 + PCM5102A 자체 테스트음 재생
+- `m`: 6채널 실시간 피크 레벨(dBFS) 출력
+- `l`: LFE 게인 순환 (`-6 dB` / `-3 dB` / `0 dB`)
+- `r`: Overrun / Underrun 카운터 초기화
+
+## MIT KEMAR 실제 HRIR 계수 가져오기
+
+기본 내장된 합성 ITD/ILD 테스트 계수 대신 MIT KEMAR Compact 데이터셋(`elev0/`)을 변환하려면:
+
+```bash
+python3 tools/kemar_to_header.py \
+  --kemar-dir /path/to/compact/elev0 \
+  --out std_local_dac/main/hrir_coeffs.h
+```
+
+## 라이선스
+
+본 프로젝트는 [MIT License](LICENSE)로 배포됩니다.

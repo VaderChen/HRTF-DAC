@@ -1,0 +1,158 @@
+#include "hrtf_engine.h"
+#include "hrir_coeffs.h"
+#include "app_config.h"
+
+#include <math.h>
+#include <string.h>
+#include <stdatomic.h>
+#include "esp_dsp.h"
+#include "esp_log.h"
+
+static const char *TAG = "HRTF_DSP";
+
+// 5 個方向聲道索引對應：0=FL, 1=FR, 2=FC, 3=SL, 4=SR
+static const uint8_t s_dir_ch_map[HRTF_DIR_CHANNELS] = {
+    AUDIO_CH_FL,
+    AUDIO_CH_FR,
+    AUDIO_CH_FC,
+    AUDIO_CH_SL,
+    AUDIO_CH_SR
+};
+
+// 10 組 FIR 濾波器控制結構 (左耳 5 組 + 右耳 5 組)
+static fir_f32_t s_fir_l[HRTF_DIR_CHANNELS];
+static fir_f32_t s_fir_r[HRTF_DIR_CHANNELS];
+
+// 延遲線緩衝區：esp-dsp _aes3 最佳化組合語言要求 16-byte 對齊，且預留 +4 float 安全邊界
+static float __attribute__((aligned(16))) s_delay_l[HRTF_DIR_CHANNELS][HRTF_FIR_TAPS + 4];
+static float __attribute__((aligned(16))) s_delay_r[HRTF_DIR_CHANNELS][HRTF_FIR_TAPS + 4];
+
+// 區塊運算暫存緩衝區 (皆置於內部 SRAM 並 16-byte 對齊)
+static float __attribute__((aligned(16))) s_in_ch[AUDIO_IN_CHANNELS][DSP_BLOCK_FRAMES];
+static float __attribute__((aligned(16))) s_tmp_conv[DSP_BLOCK_FRAMES];
+static float __attribute__((aligned(16))) s_mix_l[DSP_BLOCK_FRAMES];
+static float __attribute__((aligned(16))) s_mix_r[DSP_BLOCK_FRAMES];
+
+// 執行期音量與靜音控制 (由 Core 0 UAC2 回呼更新，Core 1 DSP 讀取)
+static _Atomic float s_volume_gain = 1.0f;
+static _Atomic bool  s_muted       = false;
+
+// 軟限幅 (Soft-Clipping) + 硬飽和保護：避免 6 聲道疊加爆音
+static inline int16_t float_to_pcm16_sat(float x)
+{
+    // 超過 ±0.92 開始平滑壓縮，超過 ±1.0 硬截斷
+    if (x > 0.92f) {
+        x = 0.92f + 0.08f * tanhf((x - 0.92f) / 0.08f);
+    } else if (x < -0.92f) {
+        x = -0.92f + 0.08f * tanhf((x + 0.92f) / 0.08f);
+    }
+
+    if (x >= 1.0f) {
+        return 32767;
+    }
+    if (x <= -1.0f) {
+        return -32768;
+    }
+    return (int16_t)(x * 32767.0f);
+}
+
+esp_err_t hrtf_engine_init(void)
+{
+    float *coeffs_l[HRTF_DIR_CHANNELS] = {
+        hrir_fl_l, hrir_fr_l, hrir_fc_l, hrir_sl_l, hrir_sr_l
+    };
+    float *coeffs_r[HRTF_DIR_CHANNELS] = {
+        hrir_fl_r, hrir_fr_r, hrir_fc_r, hrir_sl_r, hrir_sr_r
+    };
+
+    memset(s_delay_l, 0, sizeof(s_delay_l));
+    memset(s_delay_r, 0, sizeof(s_delay_r));
+
+    for (uint32_t i = 0; i < HRTF_DIR_CHANNELS; i++) {
+        esp_err_t err = dsps_fir_init_f32(&s_fir_l[i], coeffs_l[i], s_delay_l[i], HRTF_FIR_TAPS);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Left FIR[%lu] init failed: %s", (unsigned long)i, esp_err_to_name(err));
+            return err;
+        }
+        err = dsps_fir_init_f32(&s_fir_r[i], coeffs_r[i], s_delay_r[i], HRTF_FIR_TAPS);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Right FIR[%lu] init failed: %s", (unsigned long)i, esp_err_to_name(err));
+            return err;
+        }
+    }
+
+    ESP_LOGI(TAG, "HRTF Engine initialized: 10 x %u-tap FIR (ESP32-S3 _aes3 accelerated)",
+             (unsigned)HRTF_FIR_TAPS);
+    return ESP_OK;
+}
+
+void hrtf_engine_set_volume(uint32_t volume_percent)
+{
+    if (volume_percent > 100) {
+        volume_percent = 100;
+    }
+    // 簡易感知音量曲線 (平方近似對數曲線)，兼顧 0% 完全靜音與 100% 滿增益
+    float norm = (float)volume_percent / 100.0f;
+    atomic_store_explicit(&s_volume_gain, norm * norm, memory_order_relaxed);
+}
+
+void hrtf_engine_set_mute(bool mute)
+{
+    atomic_store_explicit(&s_muted, mute, memory_order_relaxed);
+}
+
+void hrtf_engine_process_block(const audio_frame_51_t *in_51,
+                               int16_t *out_stereo,
+                               uint32_t n_frames)
+{
+    if (n_frames == 0 || n_frames > DSP_BLOCK_FRAMES) {
+        return;
+    }
+
+    if (atomic_load_explicit(&s_muted, memory_order_relaxed)) {
+        memset(out_stereo, 0, n_frames * AUDIO_OUT_CHANNELS * sizeof(int16_t));
+        return;
+    }
+
+    const float scale = (1.0f / 32768.0f) *
+                        HRTF_MASTER_HEADROOM_GAIN *
+                        atomic_load_explicit(&s_volume_gain, memory_order_relaxed);
+
+    // 1. 解交錯 (De-interleave) 6 聲道 PCM 並轉換為 float32 [-1.0, 1.0]
+    for (uint32_t n = 0; n < n_frames; n++) {
+        s_in_ch[AUDIO_CH_FL][n]  = (float)in_51[n].ch[AUDIO_CH_FL]  * scale;
+        s_in_ch[AUDIO_CH_FR][n]  = (float)in_51[n].ch[AUDIO_CH_FR]  * scale;
+        s_in_ch[AUDIO_CH_FC][n]  = (float)in_51[n].ch[AUDIO_CH_FC]  * scale;
+        s_in_ch[AUDIO_CH_LFE][n] = (float)in_51[n].ch[AUDIO_CH_LFE] * scale;
+        s_in_ch[AUDIO_CH_SL][n]  = (float)in_51[n].ch[AUDIO_CH_SL]  * scale;
+        s_in_ch[AUDIO_CH_SR][n]  = (float)in_51[n].ch[AUDIO_CH_SR]  * scale;
+    }
+
+    // 2. 初始化雙耳混音緩衝區：先直接混入 LFE 重低音聲道 (-3 dB 均分至左右耳)
+    //    LFE 不經方向性 FIR 濾波，保留低頻相位與衝擊力
+    for (uint32_t n = 0; n < n_frames; n++) {
+        float lfe_sample = s_in_ch[AUDIO_CH_LFE][n] * HRTF_LFE_GAIN;
+        s_mix_l[n] = lfe_sample;
+        s_mix_r[n] = lfe_sample;
+    }
+
+    // 3. 執行 5 個方向聲道 × 左右耳 = 10 組 128-tap FIR 卷積並累加
+    //    在 ESP32-S3 且啟用 CONFIG_DSP_OPTIMIZED=y 時，dsps_fir_f32 會自動分派至 dsps_fir_f32_aes3
+    for (uint32_t c = 0; c < HRTF_DIR_CHANNELS; c++) {
+        const float *ch_in = s_in_ch[s_dir_ch_map[c]];
+
+        // 左耳 HRIR 卷積 + 向量累加
+        dsps_fir_f32(&s_fir_l[c], ch_in, s_tmp_conv, (int)n_frames);
+        dsps_add_f32(s_mix_l, s_tmp_conv, s_mix_l, (int)n_frames, 1, 1, 1);
+
+        // 右耳 HRIR 卷積 + 向量累加
+        dsps_fir_f32(&s_fir_r[c], ch_in, s_tmp_conv, (int)n_frames);
+        dsps_add_f32(s_mix_r, s_tmp_conv, s_mix_r, (int)n_frames, 1, 1, 1);
+    }
+
+    // 4. 防溢位飽和處理並交錯打包輸出至 2 聲道立體聲 PCM16
+    for (uint32_t n = 0; n < n_frames; n++) {
+        out_stereo[2 * n]     = float_to_pcm16_sat(s_mix_l[n]);
+        out_stereo[2 * n + 1] = float_to_pcm16_sat(s_mix_r[n]);
+    }
+}

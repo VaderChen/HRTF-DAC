@@ -1,0 +1,19 @@
+# macOS
+.DS_Store
+._*
+
+# ESP-IDF / PlatformIO Build Artifacts
+build/
+.pio/
+managed_components/
+dependencies.lock
+sdkconfig
+sdkconfig.old
+sdkconfig.*
+!sdkconfig.defaults
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
