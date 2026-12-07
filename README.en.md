@@ -70,7 +70,7 @@ idf.py set-target esp32s3
 idf.py build flash
 ```
 
-**Button-free upload**: `pio run -t upload` first opens the CDC port at 1200 bps; the firmware reboots into the Arduino DFU bootloader and the upload proceeds (`std_local_dac/scripts/dfu_auto.py`). If the firmware hangs or the port is gone, **double-tap RST** (within ~1 s) to enter DFU. Last resort: short `B1` to `GND` and press RST for ESP32-S3 ROM download mode, then write the app partition at `0x10000` with esptool.
+**Button-free upload**: `pio run -t upload` first opens the CDC port at 1200 bps; the firmware reboots into the Arduino DFU bootloader and the upload proceeds (`std_local_dac/scripts/dfu_auto.py`). If the firmware hangs or the port is gone, **press RST once, then press it again while the onboard blue LED is lit (~0.9 s)** to enter DFU. Last resort: short `B1` to `GND` and press RST for ESP32-S3 ROM download mode, then write the app partition at `0x10000` with esptool.
 
 ### USB CDC Interactive Commands (115200 bps)
 - `h`: Show command help
@@ -83,7 +83,7 @@ idf.py build flash
 - `u`: USB audio receive status (packet count, DWC2 RX FIFO, ring buffer)
 - `p`: (PDM builds only) Toggle PDM dither A (on) / B (off) to compare the noise floor by ear
 - `r`: Reset Overrun / Underrun counters
-- `d`: Reboot into Arduino DFU upload mode (same as 1200 bps touch / RST double-tap)
+- `d`: Reboot into Arduino DFU upload mode (same as 1200 bps touch / second RST press while the blue LED is lit)
 
 ### 5.1 Test Audio
 Use the [AAC Multichannel Test Files](https://www2.iis.fraunhofer.de/AAC/multichannel.html) from Fraunhofer IIS (e.g. `ChID-BLITS-EBU-Narration.mp4`, HE-AAC 5.1 / 44.1 kHz, each channel announces its own position). Put the download in `audio/` (git-ignored, not part of the repository), switch the system output to **ESP32 5.1 HRTF Audio**, then play:

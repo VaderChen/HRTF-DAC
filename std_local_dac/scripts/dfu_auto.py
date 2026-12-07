@@ -5,7 +5,7 @@
 #   1. 板子已在 DFU 模式 (2341:0070) → 直接燒錄
 #   2. 找到本韌體的 CDC 序列埠 (303A:4051) → 以 1200 bps 開關一次 (Arduino 慣例)，
 #      韌體寫入 DFU token 後重開機進入 Arduino DFU recovery，等 DFU 裝置出現再燒錄
-#   3. 都找不到 → 提示手動方式 (連按兩下 RST，或 B1 短接 GND 再按 RST)
+#   3. 都找不到 → 提示手動方式 (按 RST 後趁藍燈亮再按一次，或 B1 短接 GND 再按 RST)
 # 詳見 main.c「進入 Arduino DFU 燒錄模式」。
 
 import subprocess
@@ -46,7 +46,7 @@ def _before_upload(target, source, env):
     port = _find_cdc_port()
     if port is None:
         print("dfu_auto: no DFU device and no %04X:%04X CDC port found." % (CDC_VID, CDC_PID))
-        print("dfu_auto: double-tap RST on the Nano ESP32 (or short B1 to GND and press RST), then retry.")
+        print("dfu_auto: press RST, then press it again while the blue LED is lit (or short B1 to GND and press RST), then retry.")
         return
 
     print("dfu_auto: 1200 bps touch on %s -> reboot into Arduino DFU" % port)

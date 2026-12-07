@@ -18,6 +18,7 @@
 #include "esp_psram.h"
 #include "esp_private/esp_psram_extram.h"
 #include "esp_cache.h"
+#include "esp_rtc_time.h"
 #include "driver/i2s_std.h"
 #include "driver/i2s_pdm.h"
 
@@ -575,7 +576,7 @@ static void dsp_i2s_task(void *pvParameters)
 //   連線至虛擬序列埠 (115200 bps) 後輸入單鍵即可即時測試與切換參數
 // =============================================================================
 // =============================================================================
-// 進入 Arduino DFU 燒錄模式 (CDC 指令 'd'、1200 bps touch、或連按兩下 RST)
+// 進入 Arduino DFU 燒錄模式 (CDC 指令 'd'、1200 bps touch、或按 RST 後趁藍燈亮再按一次)
 //   Arduino Nano ESP32 的 factory 分區是 Arduino 的 DFU recovery 韌體：它開機時檢查 PSRAM 尾端
 //   (最後 0x20 bytes 之前) 的 3 個 magic token，有 → 停在 DFU 等待燒錄 (並清除 token)；
 //   沒有 → 直接切回 OTA 分區的應用程式。所以只把開機分區指回 factory 不夠，必須先寫入 token。
@@ -588,6 +589,8 @@ static void dsp_i2s_task(void *pvParameters)
 static const uint32_t s_nora_dfu_tokens[NORA_DFU_TOKEN_NUM] = { 0xf01681de, 0xbd729b29, 0xd359be7a };
 static volatile uint32_t *s_nora_token_area = NULL;
 static _Atomic bool s_dfu_reboot_req = false;
+static uint32_t s_boot_to_main_ms = 0;                        // 晶片重置 (含按 RST) 到 app_main 的時間
+static uint32_t s_dtap_boot_words[NORA_DFU_TOKEN_NUM] = {0};  // 開機時讀到的 token 原始值 (CDC 'u' 診斷)
 
 // PSRAM 實體尾端在 IDF 5+ 沒有固定虛擬位址：由 PSRAM 內的任一指標往回找到映射起點，再加上容量
 static volatile uint32_t *nora_token_area(void)
@@ -676,14 +679,19 @@ static void double_tap_clear_cb(void *arg)
 {
     (void)arg;
     nora_tokens_write(false);
+    gpio_set_level(DFU_LED_PIN, 1);   // 偵測窗結束：藍燈熄滅
 }
 
 // 開機時呼叫：token 還在 = 上次開機不到 0.9 秒就被 RST (連按兩下) → 進入 DFU；
 // 否則寫入 token，0.9 秒後由 esp_timer 清除 (不阻塞開機流程)
 static void double_tap_check(void)
 {
-    if (nora_token_area() == NULL) {
+    volatile uint32_t *area = nora_token_area();
+    if (area == NULL) {
         return;
+    }
+    for (int i = 0; i < NORA_DFU_TOKEN_NUM; i++) {
+        s_dtap_boot_words[i] = area[i];
     }
     if (nora_tokens_present()) {
         ESP_LOGW(TAG, "RST double-tap detected");
@@ -691,6 +699,10 @@ static void double_tap_check(void)
         return;
     }
     nora_tokens_write(true);
+    // 偵測窗期間點亮藍燈，提示此時再按一次 RST 即進入 DFU
+    gpio_reset_pin(DFU_LED_PIN);
+    gpio_set_direction(DFU_LED_PIN, GPIO_MODE_OUTPUT);
+    gpio_set_level(DFU_LED_PIN, 0);
     const esp_timer_create_args_t args = {
         .callback = double_tap_clear_cb,
         .name     = "dfu_dtap",
@@ -698,7 +710,7 @@ static void double_tap_check(void)
     esp_timer_handle_t timer = NULL;
     if (esp_timer_create(&args, &timer) != ESP_OK ||
         esp_timer_start_once(timer, (uint64_t)NORA_DOUBLE_TAP_MS * 1000U) != ESP_OK) {
-        nora_tokens_write(false);
+        double_tap_clear_cb(NULL);
     }
 }
 
@@ -717,7 +729,7 @@ static void print_cli_help(void)
     ESP_LOGI(TAG, "  [p] 切換 PDM 抖動 A (開) / B (關) (用耳朵比較底噪)");
 #endif
     ESP_LOGI(TAG, "  [r] 重置 Overrun / Underrun 計數器");
-    ESP_LOGI(TAG, "  [d] 重新開機進入 Arduino DFU 燒錄模式 (也可 1200 bps 開啟序列埠，或連按兩下 RST)");
+    ESP_LOGI(TAG, "  [d] 重新開機進入 Arduino DFU 燒錄模式 (也可 1200 bps 開啟序列埠，或按 RST 後趁藍燈亮再按一次)");
 }
 
 static void print_usb_audio_status(void)
@@ -743,6 +755,8 @@ static void print_usb_audio_status(void)
     ESP_LOGI(TAG, "PSRAM %u KB | DFU token area %p present=%d (double-tap window %u ms)",
              (unsigned)(esp_psram_get_size() / 1024U), (void *)nora_token_area(),
              (int)nora_tokens_present(), (unsigned)NORA_DOUBLE_TAP_MS);
+    ESP_LOGI(TAG, "Reset -> app_main %" PRIu32 " ms | tokens seen at boot: %08" PRIx32 " %08" PRIx32 " %08" PRIx32,
+             s_boot_to_main_ms, s_dtap_boot_words[0], s_dtap_boot_words[1], s_dtap_boot_words[2]);
     ESP_LOGI(TAG, "USB mounted=%d suspended=%d | UAC cb=%" PRIu32 " bytes=%" PRIu32 " last=%" PRIu32 " extra=%" PRIu32 " | TinyUSB FIFO avail=%" PRIu32,
              tud_mounted(), tud_suspended(),
              atomic_load_explicit(&s_uac_cb_count, memory_order_relaxed),
@@ -903,6 +917,8 @@ static void oled_ui_task(void *pvParameters)
 // =============================================================================
 void app_main(void)
 {
+    s_boot_to_main_ms = (uint32_t)(esp_rtc_get_time_us() / 1000U);
+
     // 掛載 CDC 除錯日誌分流
     s_orig_vprintf = esp_log_set_vprintf(cdc_log_vprintf);
 

@@ -70,7 +70,7 @@ idf.py set-target esp32s3
 idf.py build flash
 ```
 
-**免按鈕燒錄**：`pio run -t upload` 會先以 1200 bps 開關一次 CDC 序列埠，韌體自動重開機進入 Arduino DFU 後再燒錄（`std_local_dac/scripts/dfu_auto.py`）。若韌體當掉或序列埠不見，**連按兩下 RST**（約 1 秒內）即可進入 DFU；最後手段是將 `B1` 短接 `GND` 後按 RST 進入 ESP32-S3 ROM 下載模式，以 esptool 寫入 app 分區 `0x10000`。
+**免按鈕燒錄**：`pio run -t upload` 會先以 1200 bps 開關一次 CDC 序列埠，韌體自動重開機進入 Arduino DFU 後再燒錄（`std_local_dac/scripts/dfu_auto.py`）。若韌體當掉或序列埠不見，**按一下 RST，趁板載藍燈亮起（約 0.9 秒）時再按一下**即可進入 DFU；最後手段是將 `B1` 短接 `GND` 後按 RST 進入 ESP32-S3 ROM 下載模式，以 esptool 寫入 app 分區 `0x10000`。
 
 ### USB CDC 互動除錯指令（115200 bps）
 - `h`：顯示指令選單
@@ -83,7 +83,7 @@ idf.py build flash
 - `u`：USB 音訊接收狀態（封包計數、DWC2 RX FIFO、環形緩衝）
 - `p`：（僅 PDM 版）切換 PDM 抖動 A（開）/ B（關），用耳朵比較底噪
 - `r`：重置 Overrun / Underrun 計數器
-- `d`：重新開機進入 Arduino DFU 燒錄模式（等同 1200 bps touch / 連按兩下 RST）
+- `d`：重新開機進入 Arduino DFU 燒錄模式（等同 1200 bps touch / 藍燈亮時再按一次 RST）
 
 ### 5.1 聲道測試音源
 建議使用 Fraunhofer IIS 提供的 [AAC Multichannel Test Files](https://www2.iis.fraunhofer.de/AAC/multichannel.html)（例如 `ChID-BLITS-EBU-Narration.mp4`，HE-AAC 5.1 / 44.1 kHz，各聲道會依序唸出自己的位置）。下載後放在 `audio/`（已列入 `.gitignore`，不隨專案上傳），將系統輸出切換為 **ESP32 5.1 HRTF Audio** 後播放：

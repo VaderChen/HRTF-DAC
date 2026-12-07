@@ -70,7 +70,7 @@ idf.py set-target esp32s3
 idf.py build flash
 ```
 
-**버튼 없이 업로드**: `pio run -t upload`는 먼저 CDC 시리얼 포트를 1200 bps로 열었다 닫아 펌웨어를 Arduino DFU로 재부팅시킨 뒤 업로드합니다(`std_local_dac/scripts/dfu_auto.py`). 펌웨어가 멈추거나 포트가 보이지 않으면 **RST를 빠르게 두 번**(약 1초 이내) 눌러 DFU로 진입합니다. 최후의 수단으로 `B1`을 `GND`에 단락하고 RST를 눌러 ESP32-S3 ROM 다운로드 모드에서 esptool로 app 파티션 `0x10000`에 기록합니다.
+**버튼 없이 업로드**: `pio run -t upload`는 먼저 CDC 시리얼 포트를 1200 bps로 열었다 닫아 펌웨어를 Arduino DFU로 재부팅시킨 뒤 업로드합니다(`std_local_dac/scripts/dfu_auto.py`). 펌웨어가 멈추거나 포트가 보이지 않으면 **RST를 한 번 누른 뒤 보드의 파란 LED가 켜져 있는 동안(약 0.9초) 한 번 더** 눌러 DFU로 진입합니다. 최후의 수단으로 `B1`을 `GND`에 단락하고 RST를 눌러 ESP32-S3 ROM 다운로드 모드에서 esptool로 app 파티션 `0x10000`에 기록합니다.
 
 ### USB CDC 디버그 명령어 (115200 bps)
 - `h`: 명령어 도움말 표시
@@ -83,7 +83,7 @@ idf.py build flash
 - `u`: USB 오디오 수신 상태 (패킷 수, DWC2 RX FIFO, 링 버퍼)
 - `p`: (PDM 빌드 전용) PDM 디더 A(켜짐) / B(꺼짐) 전환, 귀로 노이즈 비교
 - `r`: Overrun / Underrun 카운터 초기화
-- `d`: Arduino DFU 업로드 모드로 재부팅(1200 bps 터치 / RST 더블탭과 동일)
+- `d`: Arduino DFU 업로드 모드로 재부팅(1200 bps 터치 / 파란 LED가 켜졌을 때 RST 한 번 더 누르기와 동일)
 
 ### 5.1 채널 테스트 음원
 Fraunhofer IIS의 [AAC Multichannel Test Files](https://www2.iis.fraunhofer.de/AAC/multichannel.html)(예: `ChID-BLITS-EBU-Narration.mp4`, HE-AAC 5.1 / 44.1 kHz, 각 채널이 자신의 위치를 읽어 줍니다)을 권장합니다. 다운로드한 파일은 `audio/`에 두세요(`.gitignore`에 등록되어 저장소에 포함되지 않습니다). 시스템 출력을 **ESP32 5.1 HRTF Audio**로 전환한 뒤 재생합니다:
