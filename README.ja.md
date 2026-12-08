@@ -56,15 +56,15 @@
 | **`KDF+`** | **KEMAR-DF+ Classic** *(保持)* | 従来の MIT `diffuse.zip` 128-tap 拡散音場等化 + `<190 Hz` 低域補償 | 128 taps (2.90 ms) |
 | **`KRAW`** | **KEMAR-DF Raw Classic** *(保持)* | 従来の MIT `diffuse.zip` 128-tap 無響室リファレンス係数 | 128 taps (2.90 ms) |
 
-### 2. 3 段階 DSP 演算ティアと Arduino Nano ESP32 (240 MHz) 実機計測値（`n` キーで切替）
+### 2. 3 段階 DSP モードと Arduino Nano ESP32 (240 MHz) 実機計測値（`n` キーで切替）
 
 > 計測条件：44.1 kHz 5.1ch 連続再生（64 フレームあたりのリアルタイム上限 **`1451.2 µs`**、全切替で **`OVR:0 / UDR:0`**）。
 
-| 演算ティア (`n`) | 有効 FIR タップ数 | 空間残響・サブウーファー処理パイプライン | ドリフト補償補間 | 実測ブロック処理時間 | Core 1 実測負荷 |
+| DSP モード (`n`) | 有効 FIR タップ数 | 空間残響・サブウーファー処理パイプライン | ドリフト補償補間 | 実測ブロック処理時間 | Core 1 実測負荷 |
 | :--- | :---: | :--- | :--- | :---: | :---: |
-| **`Ultra-HD >90%`** *(標準)* | 閉ループ自動ロック **204–208 taps** | 8 タップ側壁初期反射 + **4×4 Householder ユニタリ FDN 拡散残響** + 120 Hz **LR4 (24 dB/oct)** + 150 Hz 低域位相固定幅 | **6 点 5 次 Lagrange** (>96 dB SNR) | **1329–1353 µs** | **91.6% – 93.2%** |
-| **`Extreme Max`** | 目標 224t（過負荷保護 **212 taps**） | 上記フル Ultra-HD 空間パイプライン（`>96.8%` 自動ステップダウン保護付き） | **6 点 5 次 Lagrange** (>96 dB SNR) | **~1363 µs** | **~93.9%** |
-| **`Classic Eco`** *(従来保持)* | 固定 **128 taps** | 従来の軽量 4 タップ初期反射 + 120 Hz 2 次 Butterworth (12 dB/oct) + 全帯域 M/S 幅 | **4 点 Cubic Hermite** | **~950 µs** | **~65.5%** |
+| **`Ultra-HD`** *(標準)* | 閉ループ自動ロック **204–208 taps** | 8 タップ側壁初期反射 + **4×4 Householder ユニタリ FDN 拡散残響** + 120 Hz **LR4 (24 dB/oct)** + 150 Hz 低域位相固定幅 | **6 点 5 次 Lagrange** (>96 dB SNR) | **1329–1353 µs** | **91.6% – 93.2%** |
+| **`Extreme`** | 目標 224t（過負荷保護 **212 taps**） | 上記フル Ultra-HD 空間パイプライン（自動ステップダウン安全保護付き） | **6 点 5 次 Lagrange** (>96 dB SNR) | **~1363 µs** | **~93.9%** |
+| **`Classic`** *(従来保持)* | 固定 **128 taps** | 従来の軽量 4 タップ初期反射 + 120 Hz 2 次 Butterworth (12 dB/oct) + 全帯域 M/S 幅 | **4 点 Cubic Hermite** | **~950 µs** | **~65.5%** |
 
 ## ハードウェア配線（`std_local_dac`）
 
@@ -100,7 +100,7 @@ idf.py build flash
 ### USB CDC リアルタイム音質調整・デバッグコマンド (115200 bps)
 - **HRTF アルゴリズム・演算ティア・空間音響チューニング：**
   - `v`：5 種類の HRTF モデル切替（`1: KEMAR Ultra-HD Std 標準耳介` → `2: KEMAR Ultra-HD Large 大型耳介` → `3: Spherical Hi-Fi Ultra` → `4: KEMAR-DF+ Classic 保持` → `5: KEMAR-DF Raw Classic 保持`）
-  - `n`：DSP 演算ティア切替（`Ultra-HD >90% 自動ロック 192~224t + 4×4 FDN + LR4 + 6点 Lagrange` → `Extreme 固定 224t` → `Classic ~62% 従来保持 128t + 4-tap ER + 4点 Hermite`）
+  - `n`：DSP パイプラインモード切替（`Ultra-HD 自動ロック 192~224t + 4×4 FDN + LR4 + 6点 Lagrange` → `Extreme 224t` → `Classic 従来保持 128t + 4-tap ER + 4点 Hermite`）
   - `b`：**HRTF 3D** / **標準 5.1 ダウンミックス Bypass** をリアルタイム切替（A/B 比較）
   - `e`：空間外在化＆4×4 Householder FDN 残響切替（`Off` / `Studio RT60~0.24s` / `Cinema RT60~0.48s` / `Hall RT60~0.85s`）
   - `w`：音場幅／クロスフィード切替（`75% Narrow` / `100% Natural` / `125% Wide` / `150% Ultra`、Ultra 時は 150 Hz 低域位相固定）
@@ -109,7 +109,7 @@ idf.py build flash
   - `l`：サブウーファー（SW、120 Hz LR4 24 dB/oct LPF 内蔵）ゲイン切替（`Off` / `-6 dB` / `-3 dB` / `0 dB` / `+3 dB`）
   - `k`：高域トーンチルト切替（`Neutral 0dB` / `Warm -3dB` / `Airy +3dB`）
   - `x`：現在の全 HRTF パラメータおよび有効 FIR タップ数を表示
-  - `0`：全 HRTF パラメータを推奨初期値（`Ultra >90%` + `KEMAR Ultra-HD Std`）にリセット
+  - `0`：全 HRTF パラメータを推奨初期値（`Ultra-HD` + `KEMAR Ultra-HD Std`）にリセット
 - **ハードウェア・システム診断：**
   - `h`：コマンド一覧を表示
   - `t`：内蔵 5.1ch セルフテスト音を再生

@@ -56,15 +56,15 @@
 | **`KDF+`** | **KEMAR-DF+ Classic** *(保留)* | 既有 MIT `diffuse.zip` 128-tap 擴散場均衡係數 + `<190 Hz` 最小相位／IIR 低頻補償 | 128 taps (2.90 ms) |
 | **`KRAW`** | **KEMAR-DF Raw Classic** *(保留)* | 既有 MIT `diffuse.zip` 128-tap 原始無響室係數（無額外低頻補償，供嚴格監聽對照） | 128 taps (2.90 ms) |
 
-### 2. 三段 DSP 算力等級與 Arduino Nano ESP32 (240 MHz) 實機遙測（`n` 鍵循環切換）
+### 2. 三段 DSP 模式與 Arduino Nano ESP32 (240 MHz) 實機遙測（`n` 鍵循環切換）
 
 > 測試條件：44.1 kHz 5.1 聲道連續串流，每 64-frame 區塊即時時間預算上限為 **`1451.2 µs`**，全程 **`OVR:0 / UDR:0`**。
 
-| 算力等級 (`n`) | 活躍 FIR 階數 | 空間殘響與重低音分頻管線 | 時脈漂移重取樣器 | 實測每塊耗時 | Core 1 實測算力 |
+| DSP 模式 (`n`) | 活躍 FIR 階數 | 空間殘響與重低音分頻管線 | 時脈漂移重取樣器 | 實測每塊耗時 | Core 1 實測算力 |
 | :--- | :---: | :--- | :--- | :---: | :---: |
-| **`Ultra-HD >90%`** *(預設)* | 動態閉迴路鎖定 **204–208 taps** | 8 抽頭雙側牆早期反射 + **4×4 Householder 正交 FDN 漫射殘響** + 120 Hz **LR4 (24 dB/oct)** + 150 Hz 低頻錨定寬度 | **6 點 5 階 Lagrange** (>96 dB SNR) | **1329–1353 µs** | **91.6% – 93.2%** |
-| **`Extreme Max`** | 目標 224t（防過載保護鎖定 **212 taps**） | 同上完整 Ultra-HD 空間聲學管線（附 `>96.8%` 自動退階安全保護） | **6 點 5 階 Lagrange** (>96 dB SNR) | **~1363 µs** | **~93.9%** |
-| **`Classic Eco`** *(經典保留)* | 固定 **128 taps** | 既有輕量 4 抽頭早期反射 + 120 Hz 二階 Butterworth (12 dB/oct) + 全頻段 M/S 寬度 | **4 點 3 階 Cubic Hermite** | **~950 µs** | **~65.5%** |
+| **`Ultra-HD`** *(預設)* | 動態閉迴路鎖定 **204–208 taps** | 8 抽頭雙側牆早期反射 + **4×4 Householder 正交 FDN 漫射殘響** + 120 Hz **LR4 (24 dB/oct)** + 150 Hz 低頻錨定寬度 | **6 點 5 階 Lagrange** (>96 dB SNR) | **1329–1353 µs** | **91.6% – 93.2%** |
+| **`Extreme`** | 目標 224t（防過載保護鎖定 **212 taps**） | 同上完整 Ultra-HD 空間聲學管線（附自動退階安全保護） | **6 點 5 階 Lagrange** (>96 dB SNR) | **~1363 µs** | **~93.9%** |
+| **`Classic`** *(經典保留)* | 固定 **128 taps** | 既有輕量 4 抽頭早期反射 + 120 Hz 二階 Butterworth (12 dB/oct) + 全頻段 M/S 寬度 | **4 點 3 階 Cubic Hermite** | **~950 µs** | **~65.5%** |
 
 ## 硬體接線（`std_local_dac`）
 
@@ -100,7 +100,7 @@ idf.py build flash
 ### USB CDC 互動調音與除錯指令（115200 bps）
 - **HRTF 演算法、算力等級與聽感即時調校：**
   - `v`：切換 5 組 HRTF 演算法模型（`1: KEMAR Ultra-HD Std 標準耳廓` → `2: KEMAR Ultra-HD Large 大耳廓` → `3: Spherical Hi-Fi Ultra 球面繞射` → `4: KEMAR-DF+ Classic 保留` → `5: KEMAR-DF Raw Classic 保留`）
-  - `n`：切換 DSP 算力與音質管線等級（`Ultra-HD >90% 動態鎖定 192~224t + 4×4 FDN + LR4 + 6點 Lagrange` → `Extreme 固定 224t` → `Classic ~62% 經典保留 128t + 4-tap ER + 4點 Hermite`）
+  - `n`：切換 DSP 音質管線模式（`Ultra-HD 動態 192~224t + 4×4 FDN + LR4 + 6點 Lagrange` → `Extreme 224t` → `Classic 經典保留 128t + 4-tap ER + 4點 Hermite`）
   - `b`：即時切換 **HRTF 3D** / **傳統 5.1 降混 Bypass**（A/B 盲測）
   - `e`：切換空間外化與 4×4 Householder FDN 房間殘響（`Off` / `Studio RT60~0.24s` / `Cinema RT60~0.48s` / `Hall RT60~0.85s`）
   - `w`：切換雙耳音場寬度／Crossfeed（`75% Narrow` / `100% Natural` / `125% Wide` / `150% Ultra`，Ultra 模式下具備 150 Hz 低頻相位錨定）
@@ -109,7 +109,7 @@ idf.py build flash
   - `l`：切換重低音（SW，含 120 Hz LR4 24 dB/oct 分頻低通）增益（`Off` / `-6 dB` / `-3 dB` / `0 dB` / `+3 dB`）
   - `k`：切換高頻音色傾斜（`Neutral 0dB` / `Warm -3dB` / `Airy +3dB`，可補償 PDM RC 濾波高頻或柔化亮聲耳機）
   - `x`：顯示目前所有 HRTF 演算法、活躍 FIR 階數與調音參數狀態
-  - `0`：一鍵還原所有 HRTF 參數至預設最佳值（`Ultra >90%` + `KEMAR Ultra-HD Std`）
+  - `0`：一鍵還原所有 HRTF 參數至預設最佳值（`Ultra-HD` + `KEMAR Ultra-HD Std`）
 - **硬體與系統診斷：**
   - `h`：顯示指令選單
   - `t`：播放內建 5.1 聲道自檢掃描音

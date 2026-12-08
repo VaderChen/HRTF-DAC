@@ -56,15 +56,15 @@ Switch seamlessly with zero clicks/pops during live playback across **5 HRIR pro
 | **`KDF+`** | **KEMAR-DF+ Classic** *(Preserved)* | Classic MIT `diffuse.zip` 128-tap diffuse-field HRIR + `<190 Hz` bass diffraction compensation | 128 taps (2.90 ms) |
 | **`KRAW`** | **KEMAR-DF Raw Classic** *(Preserved)* | Classic MIT `diffuse.zip` 128-tap uncompensated anechoic reference | 128 taps (2.90 ms) |
 
-### 2. Three DSP Compute Tiers & Real-Silicon Benchmarks on Arduino Nano ESP32 @ 240 MHz (`n` to cycle)
+### 2. Three DSP Modes & Real-Silicon Benchmarks on Arduino Nano ESP32 @ 240 MHz (`n` to cycle)
 
 > Measured during continuous 44.1 kHz 5.1 streaming (`64-frame` real-time block budget = **`1451.2 µs`**, **`OVR:0 / UDR:0`** across all live switches).
 
-| Compute Tier (`n`) | Active FIR Taps | Room Acoustics & Subwoofer Crossover Pipeline | Drift Resampler | Measured Block Time | Core 1 Utilization |
+| DSP Mode (`n`) | Active FIR Taps | Room Acoustics & Subwoofer Crossover Pipeline | Drift Resampler | Measured Block Time | Core 1 Utilization |
 | :--- | :---: | :--- | :--- | :---: | :---: |
-| **`Ultra-HD >90%`** *(Default)* | Closed-loop locked at **204–208 taps** | 8-tap lateral early reflections + **4×4 Householder unitary FDN diffuse reverb** + 120 Hz **LR4 (24 dB/oct)** + 150 Hz bass-anchored width | **6-point 5th-order Lagrange** (>96 dB SNR) | **1329–1353 µs** | **91.6% – 93.2%** |
-| **`Extreme Max`** | Target 224t (auto-guarded at **212 taps**) | Full Ultra-HD spatial pipeline with `>96.8%` real-time anti-overload safety step-down | **6-point 5th-order Lagrange** (>96 dB SNR) | **~1363 µs** | **~93.9%** |
-| **`Classic Eco`** *(Preserved)* | Fixed **128 taps** | Classic 4-tap early reflections + 120 Hz 2nd-order Butterworth (12 dB/oct) + full-band M/S width | **4-point Cubic Hermite** | **~950 µs** | **~65.5%** |
+| **`Ultra-HD`** *(Default)* | Closed-loop locked at **204–208 taps** | 8-tap lateral early reflections + **4×4 Householder unitary FDN diffuse reverb** + 120 Hz **LR4 (24 dB/oct)** + 150 Hz bass-anchored width | **6-point 5th-order Lagrange** (>96 dB SNR) | **1329–1353 µs** | **91.6% – 93.2%** |
+| **`Extreme`** | Target 224t (auto-guarded at **212 taps**) | Full Ultra-HD spatial pipeline with real-time anti-overload safety step-down | **6-point 5th-order Lagrange** (>96 dB SNR) | **~1363 µs** | **~93.9%** |
+| **`Classic`** *(Preserved)* | Fixed **128 taps** | Classic 4-tap early reflections + 120 Hz 2nd-order Butterworth (12 dB/oct) + full-band M/S width | **4-point Cubic Hermite** | **~950 µs** | **~65.5%** |
 
 ## Hardware Wiring (`std_local_dac`)
 
@@ -100,7 +100,7 @@ idf.py build flash
 ### USB CDC Interactive Tuning & Debug Commands (115200 bps)
 - **Real-Time HRTF Algorithm, Compute Tier & Psychoacoustic Tuning:**
   - `v`: Cycle 5 HRTF algorithm profiles (`1: KEMAR Ultra-HD Std DB-061` → `2: KEMAR Ultra-HD Large DB-065` → `3: Spherical Hi-Fi Ultra` → `4: KEMAR-DF+ Classic` → `5: KEMAR-DF Raw Classic`)
-  - `n`: Cycle DSP compute tier (`Ultra-HD >90% Adaptive 192~224t + 4×4 FDN + LR4 + 6pt-Lagrange` → `Extreme Fixed 224t` → `Classic ~62% Preserved 128t + 4-tap ER + 4pt-Hermite`)
+  - `n`: Cycle DSP pipeline mode (`Ultra-HD Adaptive 192~224t + 4×4 FDN + LR4 + 6pt-Lagrange` → `Extreme 224t` → `Classic Preserved 128t + 4-tap ER + 4pt-Hermite`)
   - `b`: Toggle **HRTF 3D** vs. **Standard 5.1 Downmix Bypass** (instant A/B comparison)
   - `e`: Cycle room externalization & 4×4 Householder FDN reverb (`Off` / `Studio RT60~0.24s` / `Cinema RT60~0.48s` / `Hall RT60~0.85s`)
   - `w`: Cycle spatial width / crossfeed (`75% Narrow` / `100% Natural` / `125% Wide` / `150% Ultra`, 150 Hz bass-anchored in Ultra tier)
@@ -109,7 +109,7 @@ idf.py build flash
   - `l`: Cycle Subwoofer (`SW`, 120 Hz LR4 24 dB/oct crossover) level (`Off` / `-6 dB` / `-3 dB` / `0 dB` / `+3 dB`)
   - `k`: Cycle high-frequency tone tilt (`Neutral 0dB` / `Warm -3dB` / `Airy +3dB`)
   - `x`: Print all current HRTF profiles, active FIR taps, and tuning parameters
-  - `0`: Reset all HRTF parameters to recommended defaults (`Ultra >90%` + `KEMAR Ultra-HD Std`)
+  - `0`: Reset all HRTF parameters to recommended defaults (`Ultra-HD` + `KEMAR Ultra-HD Std`)
 - **Hardware & System Diagnostics:**
   - `h`: Show command help
   - `t`: Run built-in 5.1 channel sine sweep self-test

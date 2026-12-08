@@ -56,15 +56,15 @@
 | **`KDF+`** | **KEMAR-DF+ Classic** *(유지)* | 기존 MIT `diffuse.zip` 128-tap 확산 음장 등화 + `<190 Hz` 저역 보정 | 128 taps (2.90 ms) |
 | **`KRAW`** | **KEMAR-DF Raw Classic** *(유지)* | 기존 MIT `diffuse.zip` 128-tap 무보정 무향실 레퍼런스 | 128 taps (2.90 ms) |
 
-### 2. 3단계 DSP 연산 티어 및 Arduino Nano ESP32 (240 MHz) 실기 측정치 (`n` 키 전환)
+### 2. 3단계 DSP 모드 및 Arduino Nano ESP32 (240 MHz) 실기 측정치 (`n` 키 전환)
 
 > 측정 조건: 44.1 kHz 5.1채널 연속 스트리밍(64프레임 실시간 예산 상한 **`1451.2 µs`**, 모든 실시간 전환 중 **`OVR:0 / UDR:0`**).
 
-| 연산 티어 (`n`) | 활성 FIR 탭 수 | 공간 잔향 및 서브우퍼 크로스오버 파이프라인 | 드리프트 리샘플러 | 실측 블록 시간 | Core 1 실측 부하 |
+| DSP 모드 (`n`) | 활성 FIR 탭 수 | 공간 잔향 및 서브우퍼 크로스오버 파이프라인 | 드리프트 리샘플러 | 실측 블록 시간 | Core 1 실측 부하 |
 | :--- | :---: | :--- | :--- | :---: | :---: |
-| **`Ultra-HD >90%`** *(기본값)* | 폐루프 자동 고정 **204–208 taps** | 8탭 측벽 초기 반사 + **4×4 Householder 유니터리 FDN 확산 잔향** + 120 Hz **LR4 (24 dB/oct)** + 150 Hz 저역 위상 고정 폭 | **6점 5차 Lagrange** (>96 dB SNR) | **1329–1353 µs** | **91.6% – 93.2%** |
-| **`Extreme Max`** | 목표 224t (과부하 가드 **212 taps**) | 전체 Ultra-HD 공간 음향 파이프라인 (`>96.8%` 실시간 과부하 보호 가드 포함) | **6점 5차 Lagrange** (>96 dB SNR) | **~1363 µs** | **~93.9%** |
-| **`Classic Eco`** *(기존 유지)* | 고정 **128 taps** | 기존 경량 4탭 초기 반사 + 120 Hz 2차 Butterworth (12 dB/oct) + 전대역 M/S 폭 | **4점 Cubic Hermite** | **~950 µs** | **~65.5%** |
+| **`Ultra-HD`** *(기본값)* | 폐루프 자동 고정 **204–208 taps** | 8탭 측벽 초기 반사 + **4×4 Householder 유니터리 FDN 확산 잔향** + 120 Hz **LR4 (24 dB/oct)** + 150 Hz 저역 위상 고정 폭 | **6점 5차 Lagrange** (>96 dB SNR) | **1329–1353 µs** | **91.6% – 93.2%** |
+| **`Extreme`** | 목표 224t (과부하 가드 **212 taps**) | 전체 Ultra-HD 공간 음향 파이프라인 (실시간 과부하 보호 가드 포함) | **6점 5차 Lagrange** (>96 dB SNR) | **~1363 µs** | **~93.9%** |
+| **`Classic`** *(기존 유지)* | 고정 **128 taps** | 기존 경량 4탭 초기 반사 + 120 Hz 2차 Butterworth (12 dB/oct) + 전대역 M/S 폭 | **4점 Cubic Hermite** | **~950 µs** | **~65.5%** |
 
 ## 하드웨어 배선 (`std_local_dac`)
 
@@ -100,7 +100,7 @@ idf.py build flash
 ### USB CDC 실시간 튜닝 및 디버그 명령어 (115200 bps)
 - **HRTF 알고리즘, 연산 티어 및 공간 음향 실시간 튜닝:**
   - `v`: 5종 HRTF 알고리즘 모델 전환 (`1: KEMAR Ultra-HD Std 표준 귓바퀴` → `2: KEMAR Ultra-HD Large 대형 귓바퀴` → `3: Spherical Hi-Fi Ultra` → `4: KEMAR-DF+ Classic 유지` → `5: KEMAR-DF Raw Classic 유지`)
-  - `n`: DSP 연산 티어 전환 (`Ultra-HD >90% 자동 고정 192~224t + 4×4 FDN + LR4 + 6점 Lagrange` → `Extreme 고정 224t` → `Classic ~62% 기존 유지 128t + 4-tap ER + 4점 Hermite`)
+  - `n`: DSP 파이프라인 모드 전환 (`Ultra-HD 자동 고정 192~224t + 4×4 FDN + LR4 + 6점 Lagrange` → `Extreme 224t` → `Classic 기존 유지 128t + 4-tap ER + 4점 Hermite`)
   - `b`: **HRTF 3D** / **표준 5.1 다운믹스 Bypass** 실시간 전환 (A/B 비교)
   - `e`: 공간 외재화 및 4×4 Householder FDN 잔향 전환 (`Off` / `Studio RT60~0.24s` / `Cinema RT60~0.48s` / `Hall RT60~0.85s`)
   - `w`: 공간 폭 / 크로스피드 전환 (`75% Narrow` / `100% Natural` / `125% Wide` / `150% Ultra`, Ultra 모드 시 150 Hz 저역 위상 고정)
@@ -109,7 +109,7 @@ idf.py build flash
   - `l`: 서브우퍼(`SW`, 120 Hz LR4 24 dB/oct LPF 내장) 게인 전환 (`Off` / `-6 dB` / `-3 dB` / `0 dB` / `+3 dB`)
   - `k`: 고역 톤 틸트 전환 (`Neutral 0dB` / `Warm -3dB` / `Airy +3dB`)
   - `x`: 현재 모든 HRTF 파라미터 및 활성 FIR 탭 수 출력
-  - `0`: 모든 HRTF 파라미터를 권장 기본값(`Ultra >90%` + `KEMAR Ultra-HD Std`)으로 초기화
+  - `0`: 모든 HRTF 파라미터를 권장 기본값(`Ultra-HD` + `KEMAR Ultra-HD Std`)으로 초기화
 - **하드웨어 및 시스템 진단:**
   - `h`: 명령어 도움말 표시
   - `t`: 내장 5.1채널 자체 테스트음 재생
