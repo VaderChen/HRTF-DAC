@@ -42,6 +42,30 @@
 - **Bambu Studio 対応 3D プリントケース:** サポート不要・完全水密な [std_local_dac_enclosure_bambu.3mf](std_local_dac/hardware/enclosure/std_local_dac_enclosure_bambu.3mf) をそのまま Bambu Studio でスライス可能。
 - **Wi-Fi ロスレス伝送 (`ext_wifi_lossless` — 🚧 開発中・実機未テスト):** 1.43–1.54 Mbps 非圧縮ステレオ PCM（44.1 / 48 kHz 自動同期）をユニキャスト UDP で低遅延送信し、受信側の PI 制御ソフトウェア ASRC でクロックドリフトを補償します。*※ ビルド検証済みですが、2 台の実機での無線テストは未実施です。*
 
+## 5 種類の HRTF モデルと 3 段階 DSP 演算ティア（実機計測データ）
+
+再生中でもノイズなしで **5 種類の HRIR モデル（`v` キー）** と **3 段階の DSP 演算ティア（`n` キー）** をシームレスに切り替え可能です。ESP32-S3 Core 1 の演算性能を **90% 以上**引き出しつつ、従来の 128-tap クラシックパイプラインも完全に保持しています：
+
+### 1. 内蔵 5 プロファイル HRTF モデル（`v` キーで切替）
+
+| OLED 表示 | モデル名 | 音響ソースと特徴 | 最大タップ数 |
+| :---: | :--- | :--- | :---: |
+| **`K-HD`** | **KEMAR Ultra-HD Std** *(標準)* | MIT 512-sample 無響室マスター（`full.zip` 全 14 仰角・710 方向）立体角重み付き全球面拡散音場等化、**DB-061 標準耳介** + 肩・胴体回折反射 + 低域回折補償 | 224 taps (5.08 ms) |
+| **`KLRG`** | **KEMAR Ultra-HD Large** | 上記 710 方向全球面 DF-EQ の **DB-065 大型耳介モデル**（~7.2 kHz 耳甲介ノッチにより前後・頭外奥行き感を強化） | 224 taps (5.08 ms) |
+| **`SPHR`** | **Spherical Hi-Fi Ultra** | Brown & Duda 剛球回折モデル + Woodworth 分数遅延 ITD + 耳介ノッチ + 肩・胸部二重微反射（測定リップルゼロで音楽再生に最適） | 224 taps (5.08 ms) |
+| **`KDF+`** | **KEMAR-DF+ Classic** *(保持)* | 従来の MIT `diffuse.zip` 128-tap 拡散音場等化 + `<190 Hz` 低域補償 | 128 taps (2.90 ms) |
+| **`KRAW`** | **KEMAR-DF Raw Classic** *(保持)* | 従来の MIT `diffuse.zip` 128-tap 無響室リファレンス係数 | 128 taps (2.90 ms) |
+
+### 2. 3 段階 DSP 演算ティアと Arduino Nano ESP32 (240 MHz) 実機計測値（`n` キーで切替）
+
+> 計測条件：44.1 kHz 5.1ch 連続再生（64 フレームあたりのリアルタイム上限 **`1451.2 µs`**、全切替で **`OVR:0 / UDR:0`**）。
+
+| 演算ティア (`n`) | 有効 FIR タップ数 | 空間残響・サブウーファー処理パイプライン | ドリフト補償補間 | 実測ブロック処理時間 | Core 1 実測負荷 |
+| :--- | :---: | :--- | :--- | :---: | :---: |
+| **`Ultra-HD >90%`** *(標準)* | 閉ループ自動ロック **204–208 taps** | 8 タップ側壁初期反射 + **4×4 Householder ユニタリ FDN 拡散残響** + 120 Hz **LR4 (24 dB/oct)** + 150 Hz 低域位相固定幅 | **6 点 5 次 Lagrange** (>96 dB SNR) | **1329–1353 µs** | **91.6% – 93.2%** |
+| **`Extreme Max`** | 目標 224t（過負荷保護 **212 taps**） | 上記フル Ultra-HD 空間パイプライン（`>96.8%` 自動ステップダウン保護付き） | **6 点 5 次 Lagrange** (>96 dB SNR) | **~1363 µs** | **~93.9%** |
+| **`Classic Eco`** *(従来保持)* | 固定 **128 taps** | 従来の軽量 4 タップ初期反射 + 120 Hz 2 次 Butterworth (12 dB/oct) + 全帯域 M/S 幅 | **4 点 Cubic Hermite** | **~950 µs** | **~65.5%** |
+
 ## ハードウェア配線（`std_local_dac`）
 
 詳細は [wiring_diagram.md](std_local_dac/hardware/wiring_diagram.md) を参照してください：

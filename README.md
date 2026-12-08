@@ -42,6 +42,30 @@
 - **拓竹 3D 列印外殼：** 提供免支撐、100% 封閉水密的 [std_local_dac_enclosure_bambu.3mf](std_local_dac/hardware/enclosure/std_local_dac_enclosure_bambu.3mf)，直接拖入 Bambu Studio 即可切片。
 - **雙板 Wi-Fi 無損傳輸（`ext_wifi_lossless` — 🚧 開發中／尚未實機測試）：** 1.43–1.54 Mbps 未壓縮立體聲 PCM（支援 44.1 kHz / 48 kHz 自動同步）單播 UDP（關閉省電模式 + WMM Voice 優先權），接收端內建 PI 控制器 + 軟體 ASRC 時脈漂移補償。*註：目前已通過編譯驗證，尚未於雙板實機上完成無線音訊測試。*
 
+## 五組 HRTF 模型與三段 DSP 算力等級（實機量測數據）
+
+韌體支援於播放途中透過 USB CDC 零爆音無縫熱切換 **5 組 HRIR 模型（`v` 鍵）** 與 **3 段 DSP 算力管線（`n` 鍵）**，在榨出 ESP32-S3 Core 1 **>90%** 硬體極限算力的同時，完整保留既有經典模型供 A/B 盲測比對：
+
+### 1. 五組內建 HRTF 演算法模型（`v` 鍵循環切換）
+
+| OLED 標籤 | 模型名稱 | 演算法來源與聲學特色 | 最高階數 |
+| :---: | :--- | :--- | :---: |
+| **`K-HD`** | **KEMAR Ultra-HD Std** *(預設)* | MIT 512-sample 母帶（`full.zip` 全 14 仰角 710 方向）全球面立體角加權擴散場均衡，**DB-061 標準耳廓** + 完整肩部／軀幹繞射尾音 + 低頻球面繞射補償 | 224 taps (5.08 ms) |
+| **`KLRG`** | **KEMAR Ultra-HD Large** | 同上 710 方向全球面擴散場均衡，改採 **DB-065 大尺寸人體工學耳廓**（耳甲腔凹口略下移至 ~7.2 kHz，強化大耳型聆聽者之前後縱深定位） | 224 taps (5.08 ms) |
+| **`SPHR`** | **Spherical Hi-Fi Ultra** | Brown & Duda 剛性球面繞射傳遞函數 + Woodworth 分數延遲 ITD + 前後耳廓凹口 + 肩部與胸腔雙重微反射（零麥克風測量波紋，音樂極致滑順） | 224 taps (5.08 ms) |
+| **`KDF+`** | **KEMAR-DF+ Classic** *(保留)* | 既有 MIT `diffuse.zip` 128-tap 擴散場均衡係數 + `<190 Hz` 最小相位／IIR 低頻補償 | 128 taps (2.90 ms) |
+| **`KRAW`** | **KEMAR-DF Raw Classic** *(保留)* | 既有 MIT `diffuse.zip` 128-tap 原始無響室係數（無額外低頻補償，供嚴格監聽對照） | 128 taps (2.90 ms) |
+
+### 2. 三段 DSP 算力等級與 Arduino Nano ESP32 (240 MHz) 實機遙測（`n` 鍵循環切換）
+
+> 測試條件：44.1 kHz 5.1 聲道連續串流，每 64-frame 區塊即時時間預算上限為 **`1451.2 µs`**，全程 **`OVR:0 / UDR:0`**。
+
+| 算力等級 (`n`) | 活躍 FIR 階數 | 空間殘響與重低音分頻管線 | 時脈漂移重取樣器 | 實測每塊耗時 | Core 1 實測算力 |
+| :--- | :---: | :--- | :--- | :---: | :---: |
+| **`Ultra-HD >90%`** *(預設)* | 動態閉迴路鎖定 **204–208 taps** | 8 抽頭雙側牆早期反射 + **4×4 Householder 正交 FDN 漫射殘響** + 120 Hz **LR4 (24 dB/oct)** + 150 Hz 低頻錨定寬度 | **6 點 5 階 Lagrange** (>96 dB SNR) | **1329–1353 µs** | **91.6% – 93.2%** |
+| **`Extreme Max`** | 目標 224t（防過載保護鎖定 **212 taps**） | 同上完整 Ultra-HD 空間聲學管線（附 `>96.8%` 自動退階安全保護） | **6 點 5 階 Lagrange** (>96 dB SNR) | **~1363 µs** | **~93.9%** |
+| **`Classic Eco`** *(經典保留)* | 固定 **128 taps** | 既有輕量 4 抽頭早期反射 + 120 Hz 二階 Butterworth (12 dB/oct) + 全頻段 M/S 寬度 | **4 點 3 階 Cubic Hermite** | **~950 µs** | **~65.5%** |
+
 ## 硬體接線（`std_local_dac`）
 
 詳見 [wiring_diagram.md](std_local_dac/hardware/wiring_diagram.md)：

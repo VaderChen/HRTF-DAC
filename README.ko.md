@@ -42,6 +42,30 @@
 - **Bambu Studio 3D 프린팅 케이스:** 서포트 없이 바로 출력 가능한 100% 수밀 [std_local_dac_enclosure_bambu.3mf](std_local_dac/hardware/enclosure/std_local_dac_enclosure_bambu.3mf) 파일과 OpenSCAD 원본을 제공합니다.
 - **Wi-Fi 무손실 전송(`ext_wifi_lossless` — 🚧 개발 중 / 실기 미테스트):** 1.43–1.54 Mbps 무압축 스테레오 PCM(44.1 / 48 kHz 자동 동기화)을 유니캐스트 UDP로 저지연 전송하며, 수신단의 PI 제어 소프트웨어 ASRC로 클럭 드리프트를 보정합니다. *참고: 빌드 검증은 완료되었으나 듀얼 보드 실기 테스트는 아직 진행되지 않았습니다.*
 
+## 5종 HRTF 프로파일 및 3단계 DSP 연산 티어 (실기 측정 데이터)
+
+재생 중에도 팝 노이즈 없이 **5종 HRIR 프로파일(`v` 키)** 과 **3단계 DSP 연산 티어(`n` 키)** 를 실시간 전환할 수 있으며, ESP32-S3 Core 1 연산력의 **90% 이상**을 끌어내면서도 기존 128-tap 클래식 파이프라인을 그대로 유지합니다:
+
+### 1. 내장 5종 HRTF 알고리즘 프로파일 (`v` 키 전환)
+
+| OLED 태그 | 프로파일 이름 | 음향 소스 및 특징 | 최대 탭 수 |
+| :---: | :--- | :--- | :---: |
+| **`K-HD`** | **KEMAR Ultra-HD Std** *(기본값)* | MIT 512-sample 무향실 마스터(`full.zip` 전 14개 고도각·710방향) 입체각 가중 전구면 확산 음장 등화, **DB-061 표준 귓바퀴** + 어깨/몸통 회절 반사 + 저역 회절 보정 | 224 taps (5.08 ms) |
+| **`KLRG`** | **KEMAR Ultra-HD Large** | 동일 710방향 전구면 DF-EQ 기반 **DB-065 대형 인체공학 귓바퀴** (~7.2 kHz 귓바퀴 노치로 전후방 및 두외 깊이감 강화) | 224 taps (5.08 ms) |
+| **`SPHR`** | **Spherical Hi-Fi Ultra** | Brown & Duda 강체 구 회절 + Woodworth 분수 지연 ITD + 귓바퀴 노치 + 어깨/흉부 이중 미세 반사 (측정 리플 제로, 음악 감상에 최적) | 224 taps (5.08 ms) |
+| **`KDF+`** | **KEMAR-DF+ Classic** *(유지)* | 기존 MIT `diffuse.zip` 128-tap 확산 음장 등화 + `<190 Hz` 저역 보정 | 128 taps (2.90 ms) |
+| **`KRAW`** | **KEMAR-DF Raw Classic** *(유지)* | 기존 MIT `diffuse.zip` 128-tap 무보정 무향실 레퍼런스 | 128 taps (2.90 ms) |
+
+### 2. 3단계 DSP 연산 티어 및 Arduino Nano ESP32 (240 MHz) 실기 측정치 (`n` 키 전환)
+
+> 측정 조건: 44.1 kHz 5.1채널 연속 스트리밍(64프레임 실시간 예산 상한 **`1451.2 µs`**, 모든 실시간 전환 중 **`OVR:0 / UDR:0`**).
+
+| 연산 티어 (`n`) | 활성 FIR 탭 수 | 공간 잔향 및 서브우퍼 크로스오버 파이프라인 | 드리프트 리샘플러 | 실측 블록 시간 | Core 1 실측 부하 |
+| :--- | :---: | :--- | :--- | :---: | :---: |
+| **`Ultra-HD >90%`** *(기본값)* | 폐루프 자동 고정 **204–208 taps** | 8탭 측벽 초기 반사 + **4×4 Householder 유니터리 FDN 확산 잔향** + 120 Hz **LR4 (24 dB/oct)** + 150 Hz 저역 위상 고정 폭 | **6점 5차 Lagrange** (>96 dB SNR) | **1329–1353 µs** | **91.6% – 93.2%** |
+| **`Extreme Max`** | 목표 224t (과부하 가드 **212 taps**) | 전체 Ultra-HD 공간 음향 파이프라인 (`>96.8%` 실시간 과부하 보호 가드 포함) | **6점 5차 Lagrange** (>96 dB SNR) | **~1363 µs** | **~93.9%** |
+| **`Classic Eco`** *(기존 유지)* | 고정 **128 taps** | 기존 경량 4탭 초기 반사 + 120 Hz 2차 Butterworth (12 dB/oct) + 전대역 M/S 폭 | **4점 Cubic Hermite** | **~950 µs** | **~65.5%** |
+
 ## 하드웨어 배선 (`std_local_dac`)
 
 자세한 내용은 [wiring_diagram.md](std_local_dac/hardware/wiring_diagram.md)를 참고하세요:

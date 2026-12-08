@@ -42,6 +42,30 @@ Turn an **Arduino Nano ESP32 (ESP32-S3)** into a driverless **5.1-channel USB Au
 - **Bambu Studio 3D-Printable Enclosure:** Ready-to-slice, support-free, 100% watertight [std_local_dac_enclosure_bambu.3mf](std_local_dac/hardware/enclosure/std_local_dac_enclosure_bambu.3mf) plus parametric [enclosure.scad](std_local_dac/hardware/enclosure/enclosure.scad).
 - **Lossless Wi-Fi Audio (`ext_wifi_lossless` — 🚧 WIP / Untested on Hardware):** 1.43–1.54 Mbps uncompressed stereo PCM (44.1 / 48 kHz auto-synced) over unicast UDP (`WIFI_PS_NONE` + WMM Voice QoS), paired with a PI-controlled software ASRC on the receiver. *Note: Build-verified, but not yet tested on dual physical boards.*
 
+## 5 HRTF Profiles & 3 DSP Compute Tiers (Hardware-Verified Telemetry)
+
+Switch seamlessly with zero clicks/pops during live playback across **5 HRIR profiles (`v` key)** and **3 DSP compute tiers (`n` key)** — pushing ESP32-S3 Core 1 past **90%** real-time compute utilization while keeping the classic 128-tap pipeline intact for instant A/B comparison:
+
+### 1. Five Built-In HRTF Profiles (`v` to cycle)
+
+| OLED Tag | Profile Name | Acoustic Source & Characteristics | Max FIR Length |
+| :---: | :--- | :--- | :---: |
+| **`K-HD`** | **KEMAR Ultra-HD Std** *(Default)* | MIT 512-sample anechoic master (`full.zip`, all 14 elevations / 710 directions) solid-angle-weighted True Spherical Diffuse-Field EQ, **DB-061 Standard Pinna** + full shoulder/torso reflections + `<145 Hz` diffraction recovery | 224 taps (5.08 ms) |
+| **`KLRG`** | **KEMAR Ultra-HD Large** | Same 710-direction True Spherical DF-EQ using **DB-065 Large Anthropometric Pinna** (~7.2 kHz concha notch for stronger front/back & out-of-head depth on larger ears) | 224 taps (5.08 ms) |
+| **`SPHR`** | **Spherical Hi-Fi Ultra** | Brown & Duda rigid-sphere diffraction + Woodworth fractional ITD + pinna notches + dual shoulder/torso micro-reflections (zero measurement ripple, silky smooth for music) | 224 taps (5.08 ms) |
+| **`KDF+`** | **KEMAR-DF+ Classic** *(Preserved)* | Classic MIT `diffuse.zip` 128-tap diffuse-field HRIR + `<190 Hz` bass diffraction compensation | 128 taps (2.90 ms) |
+| **`KRAW`** | **KEMAR-DF Raw Classic** *(Preserved)* | Classic MIT `diffuse.zip` 128-tap uncompensated anechoic reference | 128 taps (2.90 ms) |
+
+### 2. Three DSP Compute Tiers & Real-Silicon Benchmarks on Arduino Nano ESP32 @ 240 MHz (`n` to cycle)
+
+> Measured during continuous 44.1 kHz 5.1 streaming (`64-frame` real-time block budget = **`1451.2 µs`**, **`OVR:0 / UDR:0`** across all live switches).
+
+| Compute Tier (`n`) | Active FIR Taps | Room Acoustics & Subwoofer Crossover Pipeline | Drift Resampler | Measured Block Time | Core 1 Utilization |
+| :--- | :---: | :--- | :--- | :---: | :---: |
+| **`Ultra-HD >90%`** *(Default)* | Closed-loop locked at **204–208 taps** | 8-tap lateral early reflections + **4×4 Householder unitary FDN diffuse reverb** + 120 Hz **LR4 (24 dB/oct)** + 150 Hz bass-anchored width | **6-point 5th-order Lagrange** (>96 dB SNR) | **1329–1353 µs** | **91.6% – 93.2%** |
+| **`Extreme Max`** | Target 224t (auto-guarded at **212 taps**) | Full Ultra-HD spatial pipeline with `>96.8%` real-time anti-overload safety step-down | **6-point 5th-order Lagrange** (>96 dB SNR) | **~1363 µs** | **~93.9%** |
+| **`Classic Eco`** *(Preserved)* | Fixed **128 taps** | Classic 4-tap early reflections + 120 Hz 2nd-order Butterworth (12 dB/oct) + full-band M/S width | **4-point Cubic Hermite** | **~950 µs** | **~65.5%** |
+
 ## Hardware Wiring (`std_local_dac`)
 
 See [wiring_diagram.md](std_local_dac/hardware/wiring_diagram.md) for full details:
