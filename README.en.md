@@ -18,6 +18,11 @@ Turn an **Arduino Nano ESP32 (ESP32-S3)** into a driverless **5.1-channel USB Au
   <br><sub>ESP32-P4 wiring (labels in Traditional Chinese)</sub>
 </p>
 
+<p align="center">
+  <img src="p4_local_dac/hardware/dac_solder_jumpers.jpg" alt="GY-PCM5102 solder jumpers" width="820">
+  <br><sub>GY-PCM5102 back-side jumpers (ESP32-P4 wiring): solder the two pads under each colored block. 1, 2, 4: middle to L (GND). 3: middle to H (3.3V). Never join all three.</sub>
+</p>
+
 ## Choose a Version
 
 This repository holds two independent firmware versions. Build the one that matches your board:

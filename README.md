@@ -18,6 +18,11 @@
   <br><sub>ESP32-P4 版接線圖</sub>
 </p>
 
+<p align="center">
+  <img src="p4_local_dac/hardware/dac_solder_jumpers.jpg" alt="GY-PCM5102 solder jumpers" width="820">
+  <br><sub>GY-PCM5102 背面焊點（ESP32-P4 版接線）：色塊是要用焊錫連起來的兩點，三點不要全部連起來</sub>
+</p>
+
 ## 選擇版本
 
 同一個專案有兩個獨立的韌體版本，依手上的開發板擇一編譯：

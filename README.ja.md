@@ -18,6 +18,11 @@
   <br><sub>ESP32-P4 版の配線図（表記は繁体字中国語）</sub>
 </p>
 
+<p align="center">
+  <img src="p4_local_dac/hardware/dac_solder_jumpers.jpg" alt="GY-PCM5102 solder jumpers" width="820">
+  <br><sub>GY-PCM5102 裏面のはんだジャンパー（ESP32-P4 版の配線）：色付き部分の 2 点をはんだでつなぎます。1・2・4 は中央と L（GND）、3 は中央と H（3.3V）。3 点すべてはつながないでください。</sub>
+</p>
+
 ## バージョンの選択
 
 このリポジトリには独立した 2 つのファームウェアがあります。お持ちのボードに合わせてビルドしてください：

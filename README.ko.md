@@ -18,6 +18,11 @@
   <br><sub>ESP32-P4 버전 배선도 (번체 중국어 표기)</sub>
 </p>
 
+<p align="center">
+  <img src="p4_local_dac/hardware/dac_solder_jumpers.jpg" alt="GY-PCM5102 solder jumpers" width="820">
+  <br><sub>GY-PCM5102 뒷면 납땜 점퍼 (ESP32-P4 버전 배선): 색칠된 부분의 두 패드를 납땜으로 연결합니다. 1, 2, 4는 가운데와 L(GND), 3은 가운데와 H(3.3V). 세 패드를 모두 연결하지 마세요.</sub>
+</p>
+
 ## 버전 선택
 
 이 저장소에는 서로 독립된 두 가지 펌웨어가 있습니다. 가지고 있는 보드에 맞는 버전을 빌드하세요:
