@@ -10,6 +10,12 @@
 
 <p align="center">
   <img src="std_local_dac/hardware/wiring_diagram.svg" alt="std_local_dac Wiring Diagram" width="820">
+  <br><sub>ESP32-S3 버전 배선도</sub>
+</p>
+
+<p align="center">
+  <img src="p4_local_dac/hardware/wiring_diagram.svg" alt="p4_local_dac Wiring Diagram" width="820">
+  <br><sub>ESP32-P4 버전 배선도 (번체 중국어 표기)</sub>
 </p>
 
 ## 버전 선택

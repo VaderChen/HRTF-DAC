@@ -10,6 +10,12 @@ Turn an **Arduino Nano ESP32 (ESP32-S3)** into a driverless **5.1-channel USB Au
 
 <p align="center">
   <img src="std_local_dac/hardware/wiring_diagram.svg" alt="std_local_dac Wiring Diagram" width="820">
+  <br><sub>ESP32-S3 wiring</sub>
+</p>
+
+<p align="center">
+  <img src="p4_local_dac/hardware/wiring_diagram.svg" alt="p4_local_dac Wiring Diagram" width="820">
+  <br><sub>ESP32-P4 wiring (labels in Traditional Chinese)</sub>
 </p>
 
 ## Choose a Version

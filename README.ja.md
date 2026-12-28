@@ -10,6 +10,12 @@
 
 <p align="center">
   <img src="std_local_dac/hardware/wiring_diagram.svg" alt="std_local_dac Wiring Diagram" width="820">
+  <br><sub>ESP32-S3 版の配線図</sub>
+</p>
+
+<p align="center">
+  <img src="p4_local_dac/hardware/wiring_diagram.svg" alt="p4_local_dac Wiring Diagram" width="820">
+  <br><sub>ESP32-P4 版の配線図（表記は繁体字中国語）</sub>
 </p>
 
 ## バージョンの選択
