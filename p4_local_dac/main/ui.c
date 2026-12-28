@@ -21,7 +21,7 @@ static void on_timer(lv_timer_t *t)
 
     ui_model_t v = {
         .usb_mounted = u.mounted, .usb_high_speed = u.high_speed, .playing = a.playing, .host_mute = u.mute, .switching = u.switching,
-        .rate = a.rate, .host_db = u.volume_db, .limiter_db = m.limiter_db, .load_pct = a.load_avg, .drift_ppm = a.drift_ppm,
+        .rate = a.rate, .volume_db = u.volume_db, .limiter_db = m.limiter_db, .load_pct = a.load_avg, .drift_ppm = a.drift_ppm,
         .taps = m.active_taps, .underruns = a.underruns + a.dma_late,
     };
     memcpy(v.in_peak, m.in_peak, sizeof(v.in_peak));
@@ -44,6 +44,7 @@ void ui_start(void)
     }
     if (bsp_display_lock(1000) == ESP_OK) {
         ui_screen_create(lv_screen_active());
+        ui_screen_set_volume_handler(usb_audio_set_volume);
         lv_timer_create(on_timer, 33, NULL);
         bsp_display_unlock();
     }

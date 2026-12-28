@@ -49,6 +49,7 @@ void control_load_settings(void)
         if (nvs_get_blob(h, NVS_KEY, &s, &len) == ESP_OK && len == sizeof(s) && s.version == SETTINGS_VER) {
             p = s.p;
             p.bypass = false;               // A/B 比較用的暫時狀態，開機一律回到 HRTF
+            p.volume_db = 0.0f;             // 音量與電腦共用，由電腦記住
         }
         nvs_close(h);
     }
@@ -134,8 +135,8 @@ static void print_params(const hrtf_params_t *p)
     out("[%s %s] profile=%s room=%s ambience=%.0f%% head=%.1fcm width=%.0f%%\r\n",
         hrtf_layout_name(p->layout), p->bypass ? "BYPASS" : "HRTF", hrtf_profile_name(p->profile), hrtf_room_name(p->room),
         p->ambience * 100.0f, p->head_cm, p->width * 100.0f);
-    out("  center=%+.1f surround=%+.1f LFE=%+.1f bass=%+.1f treble=%+.1f volume=%+.1f dB\r\n",
-        p->center_db, p->surround_db, p->lfe_db, p->bass_db, p->treble_db, p->volume_db);
+    out("  center=%+.1f surround=%+.1f LFE=%+.1f bass=%+.1f treble=%+.1f dB\r\n",
+        p->center_db, p->surround_db, p->lfe_db, p->bass_db, p->treble_db);
 }
 
 static void print_status(void)
@@ -147,9 +148,10 @@ static void print_status(void)
     usb_audio_get_status(&u);
     hrtf_engine_get_params(&p);
     print_params(&p);
-    out("  USB: %s %s, %u Hz, host volume %+.1f dB%s, packets=%u bad=%u\r\n",
+    out("  USB: %s %s, %u Hz, volume %+.1f dB%s (sent %u, read %u), packets=%u bad=%u\r\n",
         u.switching ? "switching" : u.mounted ? (u.high_speed ? "High-Speed" : "Full-Speed (no audio)") : "not connected",
         u.streaming ? "streaming" : "idle", (unsigned)u.rate, u.volume_db, u.mute ? " (mute)" : "",
+        (unsigned)u.vol_sent, (unsigned)u.vol_read,
         (unsigned)u.packets, (unsigned)u.bad_packets);
     out("  DSP: load=%.1f%% peak=%.1f%% max_taps=%u | drift=%+.0f ppm level=%.0f underrun=%u overrun=%u\r\n"
         "  I2S: late buffers=%u, longest gap=%.1f ms (limit 10.7)\r\n",
@@ -178,8 +180,14 @@ static void handle_key(char c)
             break;
         case 'v': p.profile = (uint8_t)((p.profile + 1U) % HRTF_PROFILE_COUNT); break;
         case 'n': p.room = (uint8_t)((p.room + 1U) % HRTF_ROOM_COUNT); break;
-        case '+': case '=': p.volume_db += 2.0f; break;
-        case '-': p.volume_db -= 2.0f; break;
+        case '+': case '=': case '-': {
+            usb_audio_status_t u;
+            usb_audio_get_status(&u);
+            usb_audio_set_volume(u.volume_db + (c == '-' ? -2.0f : 2.0f));
+            usb_audio_get_status(&u);
+            out("volume %+.1f dB\r\n", u.volume_db);
+            return;
+        }
         case 'e': p.ambience -= 0.1f; break;
         case 'E': p.ambience += 0.1f; break;
         case 'k': p.head_cm -= 0.5f; break;

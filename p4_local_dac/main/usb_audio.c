@@ -14,7 +14,7 @@ static const char *TAG = "usb";
 
 #define VOL_MIN_256 (-60 * 256)
 #define VOL_MAX_256 0
-#define VOL_RES_256 128             // 0.5 dB
+#define VOL_RES_256 64              // 0.25 dB：滑桿每 1% 都有對應的值
 
 #define RECONNECT_US 800000         // 斷線時間需夠長，電腦才會視為新裝置並重新讀取聲道數
 
@@ -26,12 +26,62 @@ static _Atomic bool     s_switching;
 static _Atomic uint32_t s_rate = AUDIO_RATE_DEFAULT;
 static _Atomic bool     s_streaming;
 static _Atomic uint32_t s_packets, s_bad;
-static int16_t s_vol_256;
+static int16_t s_vol_256;          // 電腦與板子共用同一個音量
 static bool    s_mute;
+
+#define NOTIFY_VOLUME 1U
+#define NOTIFY_MUTE   2U
+static _Atomic uint32_t s_notify;   // 尚未通知電腦的項目
+static _Atomic uint32_t s_vol_sent, s_vol_read;
 
 static void apply_volume(void)
 {
     hrtf_engine_set_host_volume((float)s_vol_256 / 256.0f, s_mute || s_vol_256 <= VOL_MIN_256);
+}
+
+// UAC2 中斷訊息：告訴電腦音量或靜音已改變，電腦會再讀取新的數值
+static void notify_host(void)
+{
+    const uint32_t pending = atomic_load(&s_notify);
+    if (pending == 0U || atomic_load(&s_switching) || !tud_mounted()) {
+        return;
+    }
+    const uint32_t item = (pending & NOTIFY_MUTE) ? NOTIFY_MUTE : NOTIFY_VOLUME;
+    const audio_interrupt_data_t msg = {
+        .bInfo = 0, .bAttribute = AUDIO_CS_REQ_CUR,
+        .wValue_cn_or_mcn = 0, .wValue_cs = (item == NOTIFY_MUTE) ? AUDIO_FU_CTRL_MUTE : AUDIO_FU_CTRL_VOLUME,
+        .wIndex_ep_or_int = 0, .wIndex_entity_id = UAC_ENTITY_FEATURE,
+    };
+    atomic_fetch_and(&s_notify, ~item);         // 先清除，傳送期間的新變更才不會遺漏
+    if (tud_audio_int_write(&msg)) {
+        atomic_fetch_add(&s_vol_sent, 1);
+    } else {
+        atomic_fetch_or(&s_notify, item);       // 前一則尚未送完，稍後再試
+    }
+}
+
+void tud_audio_int_xfer_cb(uint8_t rhport)
+{
+    (void)rhport;
+    notify_host();
+}
+
+void usb_audio_set_volume(float db)
+{
+    int v = (int)lroundf(db * 256.0f / VOL_RES_256) * VOL_RES_256;
+    v = v < VOL_MIN_256 ? VOL_MIN_256 : (v > VOL_MAX_256 ? VOL_MAX_256 : v);
+    if (s_mute ? v == VOL_MIN_256 : v == s_vol_256) {
+        return;
+    }
+    uint32_t item = NOTIFY_VOLUME;
+    s_vol_256 = (int16_t)v;
+    if (s_mute) {                               // 靜音時在板子上調音量：解除靜音並使用新音量
+        s_mute = false;
+        item |= NOTIFY_MUTE;
+    }
+    apply_volume();
+    atomic_fetch_or(&s_notify, item);
+    notify_host();
 }
 
 // =============================================================================
@@ -64,6 +114,7 @@ bool tud_audio_get_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p
         }
         if (req->bControlSelector == AUDIO_FU_CTRL_VOLUME && req->bRequest == AUDIO_CS_REQ_CUR) {
             audio_control_cur_2_t cur = { .bCur = s_vol_256 };
+            atomic_fetch_add(&s_vol_read, 1);
             return tud_audio_buffer_and_schedule_control_xfer(rhport, p, &cur, sizeof(cur));
         }
         if (req->bControlSelector == AUDIO_FU_CTRL_VOLUME && req->bRequest == AUDIO_CS_REQ_RANGE) {
@@ -204,6 +255,7 @@ static void usb_task(void *arg)
 void usb_audio_poll_layout(uint8_t want)
 {
     static int64_t t_connect;
+    notify_host();
     if (atomic_load(&s_switching)) {
         if (esp_timer_get_time() >= t_connect) {
             atomic_store(&s_layout, want);
@@ -246,4 +298,6 @@ void usb_audio_get_status(usb_audio_status_t *s)
     s->mute        = s_mute;
     s->packets     = atomic_load(&s_packets);
     s->bad_packets = atomic_load(&s_bad);
+    s->vol_sent    = atomic_load(&s_vol_sent);
+    s->vol_read    = atomic_load(&s_vol_read);
 }

@@ -12,6 +12,7 @@ enum { ITF_AC = 0, ITF_AS, ITF_CDC, ITF_CDC_DATA, ITF_TOTAL };
 #define EP_CDC_NOTIF                0x82
 #define EP_CDC_OUT                  0x03
 #define EP_CDC_IN                   0x83
+#define EP_AUDIO_INT                0x84        // 音量 / 靜音變更通知
 
 // 5.1：FL FR FC LFE BL BR；7.1：再加 SL SR (封包內順序依位元由低到高，即 BL BR 在 SL SR 之前)
 #define UAC_MASK_51                 0x0000003FUL
@@ -29,7 +30,7 @@ static tusb_desc_device_t s_device = {
     .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
     .idVendor           = USB_VID,
     .idProduct          = USB_PID_51,
-    .bcdDevice          = 0x0100,
+    .bcdDevice          = 0x0110,       // 描述符有變更時遞增，讓電腦重新讀取
     .iManufacturer      = 1,
     .iProduct           = 2,
     .iSerialNumber      = 3,
@@ -57,7 +58,7 @@ static const tusb_desc_device_qualifier_t s_qualifier = {
 
 #define AC_ENTITIES_LEN(ch) (TUD_AUDIO_DESC_CLK_SRC_LEN + TUD_AUDIO_DESC_INPUT_TERM_LEN + FU_LEN(ch) + TUD_AUDIO_DESC_OUTPUT_TERM_LEN)
 #define UAC_LEN(ch) \
-    (TUD_AUDIO_DESC_IAD_LEN + TUD_AUDIO_DESC_STD_AC_LEN + TUD_AUDIO_DESC_CS_AC_LEN + AC_ENTITIES_LEN(ch) + \
+    (TUD_AUDIO_DESC_IAD_LEN + TUD_AUDIO_DESC_STD_AC_LEN + TUD_AUDIO_DESC_CS_AC_LEN + AC_ENTITIES_LEN(ch) + TUD_AUDIO_DESC_STD_AC_INT_EP_LEN + \
      2 * TUD_AUDIO_DESC_STD_AS_INT_LEN + TUD_AUDIO_DESC_CS_AS_INT_LEN + TUD_AUDIO_DESC_TYPE_I_FORMAT_LEN + \
      TUD_AUDIO_DESC_STD_AS_ISO_EP_LEN + TUD_AUDIO_DESC_CS_AS_ISO_EP_LEN)
 #define HS_CONFIG_LEN(ch)   (TUD_CONFIG_DESC_LEN + UAC_LEN(ch) + TUD_CDC_DESC_LEN)
@@ -68,7 +69,7 @@ static const tusb_desc_device_qualifier_t s_qualifier = {
 #define HS_CONFIG(ch, mask, fu_channels) { \
     TUD_CONFIG_DESCRIPTOR(1, ITF_TOTAL, 0, HS_CONFIG_LEN(ch), 0x00, 500), \
     TUD_AUDIO_DESC_IAD(ITF_AC, 2, 0x00), \
-    TUD_AUDIO_DESC_STD_AC(ITF_AC, 0x00, 4), \
+    TUD_AUDIO_DESC_STD_AC(ITF_AC, 1, 4), \
     TUD_AUDIO_DESC_CS_AC(0x0200, AUDIO_FUNC_DESKTOP_SPEAKER, AC_ENTITIES_LEN(ch), AUDIO_CS_AS_INTERFACE_CTRL_LATENCY_POS), \
     TUD_AUDIO_DESC_CLK_SRC(UAC_ENTITY_CLOCK, AUDIO_CLOCK_SOURCE_ATT_INT_PRO_CLK, \
                            (AUDIO_CTRL_RW << AUDIO_CLOCK_SOURCE_CTRL_CLK_FRQ_POS) | \
@@ -79,6 +80,7 @@ static const tusb_desc_device_qualifier_t s_qualifier = {
     fu_channels, \
     TUD_AUDIO_DESC_OUTPUT_TERM(UAC_ENTITY_OUTPUT, AUDIO_TERM_TYPE_OUT_HEADPHONES, 0x00, \
                                UAC_ENTITY_FEATURE, UAC_ENTITY_CLOCK, 0x0000, 0x00), \
+    TUD_AUDIO_DESC_STD_AC_INT_EP(EP_AUDIO_INT, 7), \
     TUD_AUDIO_DESC_STD_AS_INT(ITF_AS, 0, 0, 0x00), \
     TUD_AUDIO_DESC_STD_AS_INT(ITF_AS, 1, 1, 0x00), \
     TUD_AUDIO_DESC_CS_AS_INT(UAC_ENTITY_INPUT, AUDIO_CTRL_NONE, AUDIO_FORMAT_TYPE_I, AUDIO_DATA_FORMAT_TYPE_I_PCM, \

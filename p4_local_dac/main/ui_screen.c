@@ -11,6 +11,7 @@
 #define C_TEXT      lv_color_hex(0xE8ECF1)
 #define C_MUTED     lv_color_hex(0x93A0B1)
 #define C_ACCENT    lv_color_hex(0x35C2B0)
+#define C_OUT       lv_color_hex(0x5AA2FF)     // 輸出 L、R，與輸入聲道區分
 #define C_ON_ACCENT lv_color_hex(0x07211E)
 #define C_WARN      lv_color_hex(0xF2B134)
 #define C_HOT       lv_color_hex(0xF0645A)
@@ -45,17 +46,22 @@ static const tune_t s_tune[] = {
 };
 #define TUNES (sizeof(s_tune) / sizeof(s_tune[0]))
 
-static lv_obj_t *s_page[2], *s_nav, *s_status, *s_mode, *s_profile, *s_room, *s_vol, *s_vol_lbl, *s_vol_title, *s_foot;
+static lv_obj_t *s_page[2], *s_nav, *s_status, *s_mode, *s_profile, *s_room, *s_vol, *s_vol_lbl, *s_foot;
 static lv_obj_t *s_bar[METERS], *s_bar_lbl[METERS], *s_in_title;
 static lv_obj_t *s_tune_sl[TUNES], *s_tune_lbl[TUNES];
 static float     s_meter_db[METERS];
 static int       s_meter_hot[METERS];
 static hrtf_params_t s_shown;
 static bool      s_syncing;
-static bool      s_host_mute;
-static float     s_host_db;              // 電腦端音量；畫面上的 VOLUME = 電腦端 + 本機
+static void    (*s_set_volume)(float db);
 
-static float clampf_db(float db) { return fmaxf(fminf(db, 0.0f), -60.0f); }
+// 滑桿位置與 macOS 的音量滑桿一致 (實測)：dB = 60 * (sqrt(位置) - 1)，0% = 靜音
+static float   vol_to_db(int32_t pct) { return 60.0f * (sqrtf((float)pct / 100.0f) - 1.0f); }
+static int32_t vol_from_db(float db)
+{
+    const float x = fmaxf(fminf(db, 0.0f), -60.0f) / 60.0f + 1.0f;
+    return (int32_t)lroundf(100.0f * x * x);
+}
 
 static float *field(hrtf_params_t *p, const tune_t *t) { return (float *)((char *)p + t->off); }
 
@@ -168,12 +174,9 @@ static void on_room(lv_event_t *e)
 static void on_volume(lv_event_t *e)
 {
     if (s_syncing) return;
-    if (s_host_mute) return;            // 電腦靜音時不改本機音量，避免解除後突然變大聲
-    hrtf_params_t p;
-    hrtf_engine_get_params(&p);
-    const int32_t v = lv_slider_get_value(lv_event_get_target_obj(e));
-    p.volume_db = (v <= -60) ? -60.0f : fminf((float)v - s_host_db, 0.0f);      // 總音量以電腦端音量為上限
-    hrtf_engine_set_params(&p);
+    if (s_set_volume) {
+        s_set_volume(vol_to_db(lv_slider_get_value(lv_event_get_target_obj(e))));
+    }
 }
 
 static void on_tune(lv_event_t *e)
@@ -234,6 +237,8 @@ static void layout_meters(bool is_71)
     }
 }
 
+static lv_color_t meter_color(int i) { return i < (int)AUDIO_IN_CHANNELS ? C_ACCENT : C_OUT; }
+
 static void build_main(lv_obj_t *pg)
 {
     static const char *const names[METERS] = { "FL", "FR", "FC", "LFE", "SL", "SR", "BL", "BR", "L", "R" };
@@ -245,7 +250,7 @@ static void build_main(lv_obj_t *pg)
     lv_obj_t *card = panel(pg, PAD, 0, cw, 236, C_CARD, 16);
     s_in_title = label(card, "", &lv_font_montserrat_14, C_MUTED);
     lv_obj_set_pos(s_in_title, 18, 12);
-    lv_obj_set_pos(label(card, "OUTPUT", &lv_font_montserrat_14, C_MUTED), 366, 12);
+    lv_obj_set_pos(label(card, "OUTPUT", &lv_font_montserrat_14, C_OUT), 366, 12);
     for (int i = 0; i < (int)METERS; i++) {
         lv_obj_t *b = lv_bar_create(card);
         lv_obj_set_size(b, 28, 156);
@@ -255,10 +260,10 @@ static void build_main(lv_obj_t *pg)
         lv_obj_set_style_radius(b, 6, LV_PART_INDICATOR);
         lv_obj_set_style_bg_color(b, C_TRACK, LV_PART_MAIN);
         lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_PART_MAIN);
-        lv_obj_set_style_bg_color(b, C_ACCENT, LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(b, meter_color(i), LV_PART_INDICATOR);
         s_bar[i] = b;
         s_meter_db[i] = METER_MIN;
-        s_bar_lbl[i] = label(card, names[i], &lv_font_montserrat_14, C_TEXT);
+        s_bar_lbl[i] = label(card, names[i], &lv_font_montserrat_14, i < (int)AUDIO_IN_CHANNELS ? C_TEXT : C_OUT);
     }
 
     s_mode = segmented(pg, PAD, 252, cw, 68, mode_map, &lv_font_montserrat_28, on_mode);
@@ -266,11 +271,10 @@ static void build_main(lv_obj_t *pg)
     lv_obj_set_pos(label(pg, "PROFILE", &lv_font_montserrat_14, C_MUTED), PAD + 4, 336);
     s_profile = segmented(pg, PAD, 358, cw, 120, profile_map, &lv_font_montserrat_16, on_profile);
 
-    s_vol_title = label(pg, "VOLUME", &lv_font_montserrat_14, C_MUTED);
-    lv_obj_set_pos(s_vol_title, PAD + 4, 508);
-    s_vol_lbl = label(pg, "0 dB", &lv_font_montserrat_20, C_TEXT);
+    lv_obj_set_pos(label(pg, "VOLUME", &lv_font_montserrat_14, C_MUTED), PAD + 4, 508);
+    s_vol_lbl = label(pg, "100%", &lv_font_montserrat_20, C_TEXT);
     lv_obj_align(s_vol_lbl, LV_ALIGN_TOP_RIGHT, -(PAD + 4), 502);
-    s_vol = slider(pg, PAD + 14, 552, cw - 28, -60, 0, on_volume, NULL);
+    s_vol = slider(pg, PAD + 14, 552, cw - 28, 0, 100, on_volume, NULL);
 
     s_foot = label(pg, "", &lv_font_montserrat_14, C_MUTED);
     lv_obj_set_width(s_foot, cw);
@@ -340,20 +344,15 @@ static void sync_params(void)
         const uint32_t mode = p.bypass ? MODE_BYPASS : (p.layout == HRTF_LAYOUT_71 ? MODE_71 : MODE_51);
         lv_buttonmatrix_set_button_ctrl(s_mode, mode, LV_BUTTONMATRIX_CTRL_CHECKED);
     }
+    if (first || p.bypass != s_shown.bypass) {              // BYPASS 時輸入電平停止，標籤變暗
+        lv_obj_set_style_text_opa(s_in_title, p.bypass ? LV_OPA_40 : LV_OPA_COVER, 0);
+        for (int i = 0; i < (int)AUDIO_IN_CHANNELS; i++) {
+            lv_obj_set_style_text_opa(s_bar_lbl[i], p.bypass ? LV_OPA_40 : LV_OPA_COVER, 0);
+        }
+    }
     if (first || p.layout != s_shown.layout)   layout_meters(p.layout == HRTF_LAYOUT_71);
     if (first || p.profile != s_shown.profile) lv_buttonmatrix_set_button_ctrl(s_profile, p.profile, LV_BUTTONMATRIX_CTRL_CHECKED);
     if (first || p.room != s_shown.room)       lv_buttonmatrix_set_button_ctrl(s_room, p.room, LV_BUTTONMATRIX_CTRL_CHECKED);
-    const float total = s_host_mute ? -60.0f : fmaxf(p.volume_db + s_host_db, -60.0f);
-    const int32_t vol = (int32_t)lroundf(total);
-    if (!lv_obj_has_state(s_vol, LV_STATE_PRESSED) && lv_slider_get_value(s_vol) != vol) {      // 拖動中不搶滑桿
-        lv_slider_set_value(s_vol, vol, LV_ANIM_OFF);
-    }
-    if (total <= -59.9f) lv_snprintf(t, sizeof(t), "Mute");
-    else                 lv_snprintf(t, sizeof(t), "%d dB", (int)vol);
-    set_text(s_vol_lbl, t);
-    if (s_host_db <= -0.5f) lv_snprintf(t, sizeof(t), "VOLUME   computer %d dB", (int)lroundf(s_host_db));
-    else                    lv_snprintf(t, sizeof(t), "VOLUME");
-    set_text(s_vol_title, t);
     for (size_t i = 0; i < TUNES; i++) {
         const float v = *field(&p, &s_tune[i]);
         if (!first && v == *field(&s_shown, &s_tune[i])) {
@@ -372,15 +371,28 @@ static void sync_params(void)
     s_shown = p;
 }
 
+static void sync_volume(float db)
+{
+    char t[16];
+    const int32_t vol = vol_from_db(db);
+    if (!lv_obj_has_state(s_vol, LV_STATE_PRESSED) && lv_slider_get_value(s_vol) != vol) {      // 拖動中不搶滑桿
+        lv_slider_set_value(s_vol, vol, LV_ANIM_OFF);
+    }
+    if (vol <= 0) lv_snprintf(t, sizeof(t), "Mute");
+    else          lv_snprintf(t, sizeof(t), "%d%%", (int)vol);
+    set_text(s_vol_lbl, t);
+}
+
+void ui_screen_set_volume_handler(void (*set)(float db)) { s_set_volume = set; }
+
 void ui_screen_update(const ui_model_t *m)
 {
     char t[96];
-    s_host_db = clampf_db(m->host_db);
-    s_host_mute = m->host_mute;
     sync_params();
+    sync_volume(m->host_mute ? -60.0f : m->volume_db);
 
     for (int i = 0; i < (int)METERS; i++) {
-        const float pk = (i < (int)AUDIO_IN_CHANNELS) ? m->in_peak[i] : m->out_peak[i - (int)AUDIO_IN_CHANNELS];
+        const float pk = (i < (int)AUDIO_IN_CHANNELS) ? (s_shown.bypass ? 0.0f : m->in_peak[i]) : m->out_peak[i - (int)AUDIO_IN_CHANNELS];
         const float db = (pk > 1.0e-3f) ? 20.0f * log10f(pk) : (float)METER_MIN;
         const float fall = s_meter_db[i] - 1.2f;            // 約 36 dB/s 回落
         s_meter_db[i] = fmaxf(fmaxf(db, fall), (float)METER_MIN);
@@ -388,7 +400,7 @@ void ui_screen_update(const ui_model_t *m)
         const int hot = s_meter_db[i] > -1.0f ? 2 : (s_meter_db[i] > -6.0f ? 1 : 0);
         if (hot != s_meter_hot[i]) {
             s_meter_hot[i] = hot;
-            lv_obj_set_style_bg_color(s_bar[i], hot == 2 ? C_HOT : (hot == 1 ? C_WARN : C_ACCENT), LV_PART_INDICATOR);
+            lv_obj_set_style_bg_color(s_bar[i], hot == 2 ? C_HOT : (hot == 1 ? C_WARN : meter_color(i)), LV_PART_INDICATOR);
         }
     }
 
