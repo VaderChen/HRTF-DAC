@@ -1,5 +1,11 @@
 #pragma once
 
+#include <stdint.h>
+
 // 低優先權控制任務：BRIR 重建、設定儲存 (NVS)、UART / USB CDC 單鍵指令
 void control_load_settings(void);   // 開機時呼叫一次 (hrtf_engine_init 之前)
 void control_start(void);
+
+// 畫面的語言與配色：與聲音設定一起延後寫入 NVS
+void control_get_ui_prefs(uint8_t *lang, uint8_t *theme, uint8_t *vis);
+void control_set_ui_prefs(uint8_t lang, uint8_t theme, uint8_t vis);

@@ -1,7 +1,7 @@
 #pragma once
 
 // TinyUSB 組態：ESP32-P4 USB 2.0 High-Speed (RHPORT1，板上標示「USB」的 Type-C)
-// 複合裝置 = UAC2 5.1 / 7.1 揚聲器 (24-bit / 44.1、48 kHz) + CDC 指令列
+// 複合裝置 = UAC2 5.1 / 7.1 / 7.1.4 揚聲器 (24-bit / 44.1、48 kHz) + CDC 指令列
 #include "sdkconfig.h"
 
 #ifndef CFG_TUSB_MCU
@@ -28,14 +28,14 @@
 #define CFG_TUD_MIDI                0
 #define CFG_TUD_VENDOR              0
 
-// --- UAC2：6 或 8 聲道、24-bit 有效位元置於 32-bit slot ---
-#define UAC_MAX_CHANNELS            8
+// --- UAC2：6、8 或 12 聲道、24-bit 有效位元置於 32-bit slot ---
+#define UAC_MAX_CHANNELS            12
 #define UAC_BYTES_PER_SAMPLE        4
 #define UAC_BITS                    24
 // 每 125 us 一個封包：48 kHz 標稱 6 幀，預留 1 幀
 #define UAC_EP_SIZE(ch)             ((48000 / 8000 + 1) * (ch) * UAC_BYTES_PER_SAMPLE)
 
-// 兩種格式的描述符長度不同，由 usb_descriptors.c 於連線前設定 (TinyUSB 僅在執行期讀取此值)
+// 各格式的描述符長度不同，由 usb_descriptors.c 於連線前設定 (TinyUSB 僅在執行期讀取此值)
 #include <stdint.h>
 extern uint16_t g_uac_desc_len;
 #define CFG_TUD_AUDIO_FUNC_1_DESC_LEN       g_uac_desc_len

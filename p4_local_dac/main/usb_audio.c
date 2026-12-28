@@ -18,7 +18,7 @@ static const char *TAG = "usb";
 
 #define RECONNECT_US 800000         // 斷線時間需夠長，電腦才會視為新裝置並重新讀取聲道數
 
-void usb_descriptors_set_layout(bool is_71);
+void usb_descriptors_set_layout(uint8_t layout);
 
 static ring_t *s_ring;
 static _Atomic uint8_t  s_layout;
@@ -179,15 +179,18 @@ bool IRAM_ATTR tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes, uint8_t f
     (void)func_id;
     (void)ep_out;
     (void)alt;
-    // USB 順序 -> 內部順序 (FL FR FC LFE SL SR BL BR)
+    // USB 順序 -> 內部順序 (FL FR FC LFE SL SR BL BR TFL TFR TBL TBR)
     static const DRAM_ATTR uint8_t map[HRTF_LAYOUT_COUNT][UAC_MAX_CHANNELS] = {
-        { AUDIO_CH_FL, AUDIO_CH_FR, AUDIO_CH_FC, AUDIO_CH_LFE, AUDIO_CH_SL, AUDIO_CH_SR, 0, 0 },
+        { AUDIO_CH_FL, AUDIO_CH_FR, AUDIO_CH_FC, AUDIO_CH_LFE, AUDIO_CH_SL, AUDIO_CH_SR },
         { AUDIO_CH_FL, AUDIO_CH_FR, AUDIO_CH_FC, AUDIO_CH_LFE, AUDIO_CH_BL, AUDIO_CH_BR, AUDIO_CH_SL, AUDIO_CH_SR },
+        { AUDIO_CH_FL, AUDIO_CH_FR, AUDIO_CH_FC, AUDIO_CH_LFE, AUDIO_CH_BL, AUDIO_CH_BR, AUDIO_CH_SL, AUDIO_CH_SR,
+          AUDIO_CH_TFL, AUDIO_CH_TFR, AUDIO_CH_TBL, AUDIO_CH_TBR },
     };
+    static const DRAM_ATTR uint8_t channels[HRTF_LAYOUT_COUNT] = { 6, 8, 12 };
     static int32_t buf[CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX / 4];
     static int32_t frames[UAC_EP_SIZE(UAC_MAX_CHANNELS) / 24 + 1][AUDIO_IN_CHANNELS];
     const uint8_t layout = atomic_load_explicit(&s_layout, memory_order_relaxed);
-    const uint32_t ch = (layout == HRTF_LAYOUT_71) ? 8U : 6U, frame_bytes = ch * UAC_BYTES_PER_SAMPLE;
+    const uint32_t ch = channels[layout], frame_bytes = ch * UAC_BYTES_PER_SAMPLE;
 
     atomic_fetch_add_explicit(&s_packets, 1U, memory_order_relaxed);
     if (n_bytes % frame_bytes) {            // 封包不完整會造成聲道錯位，整包丟棄
@@ -201,7 +204,9 @@ bool IRAM_ATTR tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes, uint8_t f
         const uint32_t n = got / frame_bytes;
         const int32_t *src = buf;
         for (uint32_t i = 0; i < n; i++) {
-            frames[i][AUDIO_CH_BL] = frames[i][AUDIO_CH_BR] = 0;
+            for (uint32_t c = ch; c < AUDIO_IN_CHANNELS; c++) {     // 內部順序的前 ch 個必有資料
+                frames[i][c] = 0;
+            }
             for (uint32_t c = 0; c < ch; c++) {
                 frames[i][map[layout][c]] = *src++;
             }
@@ -259,7 +264,7 @@ void usb_audio_poll_layout(uint8_t want)
     if (atomic_load(&s_switching)) {
         if (esp_timer_get_time() >= t_connect) {
             atomic_store(&s_layout, want);
-            usb_descriptors_set_layout(want == HRTF_LAYOUT_71);
+            usb_descriptors_set_layout(want);
             tud_connect();
             atomic_store(&s_switching, false);
             ESP_LOGI(TAG, "reconnected as %s", hrtf_layout_name(want));
@@ -278,7 +283,7 @@ void usb_audio_start(ring_t *ring, uint8_t layout)
 {
     s_ring = ring;
     atomic_store(&s_layout, layout);
-    usb_descriptors_set_layout(layout == HRTF_LAYOUT_71);
+    usb_descriptors_set_layout(layout);
     apply_volume();
     xTaskCreatePinnedToCore(usb_task, "usb", USB_TASK_STACK_SIZE, NULL, USB_TASK_PRIORITY, NULL, USB_TASK_CORE);
 }

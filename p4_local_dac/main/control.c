@@ -1,5 +1,7 @@
 #include "control.h"
 
+#include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include "driver/uart.h"
@@ -20,6 +22,7 @@ static const char *TAG = "ctrl";
 
 #define NVS_NS          "hrtf"
 #define NVS_KEY         "params"
+#define NVS_KEY_UI      "ui"        // 由低位元組起：語言、配色、首頁視覺化
 #define SETTINGS_VER    2U
 #define SAVE_DELAY_US   3000000     // 最後一次調整 3 秒後才寫入，避免拖動滑桿時反覆抹寫
 #define SAVE_FORCE_US   30000000    // 寫入 Flash 會暫停 CPU：播放中先等待，最長延後 30 秒
@@ -30,6 +33,21 @@ typedef struct {
 } settings_t;
 
 static hrtf_params_t s_saved;
+static _Atomic uint32_t s_ui;
+static uint32_t      s_ui_saved;
+
+void control_get_ui_prefs(uint8_t *lang, uint8_t *theme, uint8_t *vis)
+{
+    const uint32_t v = atomic_load(&s_ui);
+    *lang = (uint8_t)v;
+    *theme = (uint8_t)(v >> 8);
+    *vis = (uint8_t)(v >> 16);
+}
+
+void control_set_ui_prefs(uint8_t lang, uint8_t theme, uint8_t vis)
+{
+    atomic_store(&s_ui, (uint32_t)vis << 16 | (uint32_t)theme << 8 | lang);
+}
 
 void control_load_settings(void)
 {
@@ -51,6 +69,11 @@ void control_load_settings(void)
             p.bypass = false;               // A/B 比較用的暫時狀態，開機一律回到 HRTF
             p.volume_db = 0.0f;             // 音量與電腦共用，由電腦記住
         }
+        uint32_t ui;
+        if (nvs_get_u32(h, NVS_KEY_UI, &ui) == ESP_OK) {
+            atomic_store(&s_ui, ui);
+            s_ui_saved = ui;
+        }
         nvs_close(h);
     }
     hrtf_params_clamp(&p);
@@ -68,6 +91,17 @@ static void save_settings(const hrtf_params_t *p)
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
         if (nvs_set_blob(h, NVS_KEY, &s, sizeof(s)) == ESP_OK && nvs_commit(h) == ESP_OK) {
             ESP_LOGI(TAG, "settings saved");
+        }
+        nvs_close(h);
+    }
+}
+
+static void save_ui(uint32_t v)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        if (nvs_set_u32(h, NVS_KEY_UI, v) == ESP_OK && nvs_commit(h) == ESP_OK) {
+            ESP_LOGI(TAG, "display settings saved");
         }
         nvs_close(h);
     }
@@ -125,7 +159,7 @@ static void print_help(void)
 {
     out("\r\n=== ESP32-P4 HRTF DAC ===\r\n"
         " h help   i status   t self-test   0 defaults   R reboot\r\n"
-        " m 5.1/7.1/bypass   b bypass on/off   v next profile   n next room   +/- volume\r\n");
+        " m 5.1/7.1/7.1.4/bypass   p input peaks   b bypass on/off   v next profile   n next room   +/- volume\r\n");
     out(" e/E ambience   k/K head size   w/W width   c/C center   s/S surround\r\n"
         " l/L LFE   d/D bass   x/X treble      (lower case = down, upper case = up)\r\n");
 }
@@ -162,6 +196,21 @@ static void print_status(void)
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)(esp_timer_get_time() / 1000000));
 }
 
+// 上次查詢以來各輸入聲道的最大峰值：確認電腦實際送出哪些聲道
+static void print_input_peaks(void)
+{
+    static const char *const names[AUDIO_IN_CHANNELS] = { "FL", "FR", "FC", "LFE", "SL", "SR", "BL", "BR", "TFL", "TFR", "TBL", "TBR" };
+    float pk[AUDIO_IN_CHANNELS];
+    const uint8_t layout = usb_audio_layout();
+    hrtf_engine_read_input_hold(pk);
+    out("input peak dBFS (%s):", hrtf_layout_name(layout));
+    for (uint32_t c = 0; c < hrtf_layout_channels(layout); c++) {
+        if (pk[c] > 0.0f) out(" %s=%.1f", names[c], 20.0f * log10f(pk[c]));
+        else              out(" %s=silent", names[c]);
+    }
+    out("\r\n");
+}
+
 static void handle_key(char c)
 {
     hrtf_params_t p;
@@ -169,13 +218,14 @@ static void handle_key(char c)
     switch (c) {
         case 'h': case '?': print_help(); return;
         case 'i': print_status(); return;
-        case 't': audio_task_selftest(); out("self-test: FL FR FC LFE SL SR (BL BR)\r\n"); return;
+        case 't': audio_task_selftest(); out("self-test: FL FR FC LFE SL SR (BL BR) (TFL TFR TBL TBR)\r\n"); return;
+        case 'p': print_input_peaks(); return;
         case 'R': out("reboot\r\n"); vTaskDelay(pdMS_TO_TICKS(100)); esp_restart(); return;
         case '0': hrtf_params_default(&p); break;
         case 'b': p.bypass = !p.bypass; break;
-        case 'm':                                       // 5.1 -> 7.1 -> BYPASS -> 5.1
+        case 'm':                                       // 5.1 -> 7.1 -> 7.1.4 -> BYPASS -> 5.1
             if (p.bypass)                           { p.bypass = false; p.layout = HRTF_LAYOUT_51; }
-            else if (p.layout == HRTF_LAYOUT_51)    { p.layout = HRTF_LAYOUT_71; }
+            else if (p.layout + 1U < HRTF_LAYOUT_COUNT) { p.layout++; }
             else                                    { p.bypass = true; }
             break;
         case 'v': p.profile = (uint8_t)((p.profile + 1U) % HRTF_PROFILE_COUNT); break;
@@ -218,6 +268,7 @@ static void control_task(void *arg)
     const bool uart_ok = uart_driver_install(uart, 256, 0, 0, NULL, 0) == ESP_OK;
     s_uart_vprintf = esp_log_set_vprintf(log_vprintf);
     hrtf_params_t last = s_saved;
+    uint32_t last_ui = s_ui_saved;
     int64_t changed = 0;
 
     for (;;) {
@@ -236,8 +287,10 @@ static void control_task(void *arg)
         hrtf_params_t p;
         hrtf_engine_get_params(&p);
         usb_audio_poll_layout(p.layout);
-        if (!params_equal(&p, &last)) {
+        const uint32_t ui = atomic_load(&s_ui);
+        if (!params_equal(&p, &last) || ui != last_ui) {
             last = p;
+            last_ui = ui;
             changed = esp_timer_get_time();
         }
         const int64_t age = changed ? esp_timer_get_time() - changed : 0;
@@ -246,6 +299,10 @@ static void control_task(void *arg)
             if (!params_equal(&p, &s_saved)) {
                 save_settings(&p);
                 s_saved = p;
+            }
+            if (ui != s_ui_saved) {
+                save_ui(ui);
+                s_ui_saved = ui;
             }
         }
         vTaskDelay(pdMS_TO_TICKS(10));

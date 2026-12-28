@@ -6,13 +6,13 @@
 // ESP32-P4-WIFI6-Touch-LCD-4.3 + GY-PCM5102 專案設定
 // =============================================================================
 
-// --- 音訊格式：USB 5.1 / 7.1 (24-bit，32-bit slot) -> 雙耳立體聲 (32-bit I2S) ---
+// --- 音訊格式：USB 5.1 / 7.1 / 7.1.4 (24-bit，32-bit slot) -> 雙耳立體聲 (32-bit I2S) ---
 #define AUDIO_RATE_44K1             44100U
 #define AUDIO_RATE_48K              48000U
 #define AUDIO_RATE_DEFAULT          AUDIO_RATE_48K
 #define AUDIO_OUT_CHANNELS          2U
-// 內部固定 8 聲道 (5.1 時 BL / BR 為零)；USB 封包的聲道順序由 usb_audio.c 轉換成此順序
-#define AUDIO_IN_CHANNELS           8U
+// 內部固定 12 聲道 (格式沒有的聲道為零)；USB 封包的聲道順序由 usb_audio.c 轉換成此順序
+#define AUDIO_IN_CHANNELS           12U
 #define AUDIO_CH_FL                 0
 #define AUDIO_CH_FR                 1
 #define AUDIO_CH_FC                 2
@@ -21,6 +21,10 @@
 #define AUDIO_CH_SR                 5
 #define AUDIO_CH_BL                 6       // 7.1：後環繞 (135 度)
 #define AUDIO_CH_BR                 7
+#define AUDIO_CH_TFL                8       // 7.1.4：天花板前左、前右、後左、後右
+#define AUDIO_CH_TFR                9
+#define AUDIO_CH_TBL                10
+#define AUDIO_CH_TBR                11
 
 // --- DSP 區塊：128 樣本 (48 kHz 為 2.67 ms) ---
 #define DSP_BLOCK_FRAMES            128U

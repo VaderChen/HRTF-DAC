@@ -1,11 +1,13 @@
 #include <string.h>
 #include "tusb.h"
+#include "hrtf_engine.h"
 #include "usb_audio.h"
 
 #define USB_VID                     0x303A
-// 兩種格式用不同 PID：作業系統會依 PID 快取描述符與喇叭設定 (S3 版為 0x4051)
+// 各格式用不同 PID：作業系統會依 PID 快取描述符與喇叭設定 (S3 版為 0x4051)
 #define USB_PID_51                  0x4052
 #define USB_PID_71                  0x4053
+#define USB_PID_714                 0x4054
 
 enum { ITF_AC = 0, ITF_AS, ITF_CDC, ITF_CDC_DATA, ITF_TOTAL };
 #define EP_AUDIO_OUT                0x01
@@ -15,8 +17,10 @@ enum { ITF_AC = 0, ITF_AS, ITF_CDC, ITF_CDC_DATA, ITF_TOTAL };
 #define EP_AUDIO_INT                0x84        // 音量 / 靜音變更通知
 
 // 5.1：FL FR FC LFE BL BR；7.1：再加 SL SR (封包內順序依位元由低到高，即 BL BR 在 SL SR 之前)
+// 7.1.4：再加 TFL TFR TBL TBR (天花板)
 #define UAC_MASK_51                 0x0000003FUL
 #define UAC_MASK_71                 0x0000063FUL
+#define UAC_MASK_714                0x0002D63FUL
 
 uint16_t g_uac_desc_len;
 
@@ -55,6 +59,7 @@ static const tusb_desc_device_qualifier_t s_qualifier = {
 #define ZERO4               U32_TO_U8S_LE(0UL)
 #define FU_CHANNELS_6       ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, 0x00
 #define FU_CHANNELS_8       ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, 0x00
+#define FU_CHANNELS_12      ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, 0x00
 
 #define AC_ENTITIES_LEN(ch) (TUD_AUDIO_DESC_CLK_SRC_LEN + TUD_AUDIO_DESC_INPUT_TERM_LEN + FU_LEN(ch) + TUD_AUDIO_DESC_OUTPUT_TERM_LEN)
 #define UAC_LEN(ch) \
@@ -96,16 +101,29 @@ static const tusb_desc_device_qualifier_t s_qualifier = {
 
 static const uint8_t s_config_51[] = HS_CONFIG(6, UAC_MASK_51, FU_CHANNELS_6);
 static const uint8_t s_config_71[] = HS_CONFIG(8, UAC_MASK_71, FU_CHANNELS_8);
+static const uint8_t s_config_714[] = HS_CONFIG(12, UAC_MASK_714, FU_CHANNELS_12);
 _Static_assert(sizeof(s_config_51) == HS_CONFIG_LEN(6), "5.1 configuration descriptor length");
 _Static_assert(sizeof(s_config_71) == HS_CONFIG_LEN(8), "7.1 configuration descriptor length");
+_Static_assert(sizeof(s_config_714) == HS_CONFIG_LEN(12), "7.1.4 configuration descriptor length");
 
-static bool s_is_71;
+typedef struct {
+    const uint8_t *config;
+    uint16_t       uac_len, pid;
+    const char    *product;
+} layout_desc_t;
 
-void usb_descriptors_set_layout(bool is_71)
+static const layout_desc_t s_layouts[HRTF_LAYOUT_COUNT] = {
+    [HRTF_LAYOUT_51]  = { s_config_51,  UAC_LEN(6),  USB_PID_51,  "ESP32-P4 5.1 HRTF" },
+    [HRTF_LAYOUT_71]  = { s_config_71,  UAC_LEN(8),  USB_PID_71,  "ESP32-P4 7.1 HRTF" },
+    [HRTF_LAYOUT_714] = { s_config_714, UAC_LEN(12), USB_PID_714, "ESP32-P4 7.1.4 HRTF" },
+};
+static const layout_desc_t *s_cur = &s_layouts[HRTF_LAYOUT_51];
+
+void usb_descriptors_set_layout(uint8_t layout)
 {
-    s_is_71 = is_71;
-    s_device.idProduct = is_71 ? USB_PID_71 : USB_PID_51;
-    g_uac_desc_len = is_71 ? UAC_LEN(8) : UAC_LEN(6);
+    s_cur = &s_layouts[layout < HRTF_LAYOUT_COUNT ? layout : HRTF_LAYOUT_51];
+    s_device.idProduct = s_cur->pid;
+    g_uac_desc_len = s_cur->uac_len;
 }
 
 // Full-Speed 頻寬放不下 24-bit 5.1：只提供 CDC，畫面會提示改插高速埠
@@ -120,7 +138,7 @@ const uint8_t *tud_descriptor_device_qualifier_cb(void) { return (const uint8_t 
 
 static const uint8_t *config_desc(bool high_speed)
 {
-    return high_speed ? (s_is_71 ? s_config_71 : s_config_51) : s_config_fs;
+    return high_speed ? s_cur->config : s_config_fs;
 }
 
 const uint8_t *tud_descriptor_configuration_cb(uint8_t index)
@@ -132,7 +150,7 @@ const uint8_t *tud_descriptor_configuration_cb(uint8_t index)
 const uint8_t *tud_descriptor_other_speed_configuration_cb(uint8_t index)
 {
     (void)index;
-    static uint8_t buf[sizeof(s_config_71)];
+    static uint8_t buf[sizeof(s_config_714)];
     const uint8_t *d = config_desc(tud_speed_get() != TUSB_SPEED_HIGH);
     memcpy(buf, d, tu_u16(d[3], d[2]));
     buf[1] = TUSB_DESC_OTHER_SPEED_CONFIG;
@@ -143,16 +161,15 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
 {
     (void)langid;
     static const char *const str[] = {
-        NULL, "ESP32-P4 Audio Lab", "ESP32-P4 5.1 HRTF", "ESP32P4-HRTF-001", "ESP32-P4 HRTF Audio", "ESP32-P4 HRTF Console",
+        NULL, "ESP32-P4 Audio Lab", NULL, "ESP32P4-HRTF-001", "ESP32-P4 HRTF Audio", "ESP32-P4 HRTF Console",
     };
-    static const char product_71[] = "ESP32-P4 7.1 HRTF";
     static uint16_t desc[32];
     uint32_t n = 0;
     if (index == 0) {
         desc[1] = 0x0409;
         n = 1;
     } else if (index < sizeof(str) / sizeof(str[0])) {
-        const char *t = (index == 2 && s_is_71) ? product_71 : str[index];
+        const char *t = (index == 2) ? s_cur->product : str[index];
         for (; t[n] && n < 31U; n++) {
             desc[1U + n] = (uint8_t)t[n];
         }

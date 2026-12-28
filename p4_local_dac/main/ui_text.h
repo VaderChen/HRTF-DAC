@@ -1,0 +1,26 @@
+#pragma once
+
+#include <stdint.h>
+
+// 畫面文字：每列一個項目、每欄一種語言 (內容在 ui_text.c)。
+// 修改文字或新增語言後，請執行 tools/generate_ui_font.py 更新字型
+typedef enum {
+    LANG_EN = 0, LANG_ZH_TW, LANG_ZH_CN, LANG_JA, LANG_KO, LANG_DE, LANG_FR, LANG_ES,
+    LANG_COUNT
+} ui_lang_t;
+
+typedef enum {
+    T_LANG_NAME = 0,
+    T_INPUT, T_TOP, T_OUTPUT, T_BYPASS, T_PROFILE, T_VOLUME, T_MUTE,
+    T_VIS_SPECTRUM, T_VIS_WAVE, T_VIS_FIELD, T_VIS_PHASE,
+    T_MAIN, T_TUNE, T_LANGUAGE, T_COLOR,
+    T_THEME_0, T_THEME_LAST = T_THEME_0 + 5,            // 順序同 ui_screen.c 的 s_themes
+    T_PROFILE_0, T_PROFILE_LAST = T_PROFILE_0 + 7,      // 順序同 hrtf_profile_t
+    T_ROOM, T_ROOM_0, T_ROOM_LAST = T_ROOM_0 + 3,       // 順序同 hrtf_room_t
+    T_AMBIENCE, T_HEAD, T_WIDTH, T_CENTER, T_SURROUND, T_LFE, T_BASS, T_TREBLE, T_RESET,
+    T_SWITCHING, T_NO_USB, T_NEED_HS, T_MUTED_PC, T_PLAYING, T_READY,
+    T_DRIFT, T_LIMITER, T_DROPOUTS,
+    T_COUNT
+} ui_text_id_t;
+
+const char *ui_text(uint32_t lang, uint32_t id);

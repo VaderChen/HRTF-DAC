@@ -90,15 +90,18 @@ DAC 背面只有 5 mm 空間，排針要用裝在正面的 L 型排針，不能�
 
 ## 模式
 
-主頁三選一：
+主頁四選一：
 
 | 模式 | 說明 |
 |---|---|
 | 5.1（預設） | 環繞聲道在 ±110° |
 | 7.1 | 側環繞 ±90°、後環繞 ±135°。片源是 7.1 才有差別，播 5.1 內容時會有兩個聲道沒聲音 |
+| 7.1.4（試驗） | 7.1 加四個天花板聲道，共 12 聲道。天花板聲道目前以 -3 dB 併入同側的前、後聲道，還沒有高度效果。尚未在硬體上驗證 |
 | BYPASS | 不做 HRTF，直接降混成立體聲，供 A/B 比較。沿用目前的聲道格式，不會重新連線；畫面上的輸入電平會停止，只顯示輸出 |
 
-5.1 與 7.1 互換時，USB 會斷線約 1 秒再以新的裝置連上（PID 0x4052／0x4053），電腦端的喇叭設定要各做一次。
+切換 5.1、7.1、7.1.4 時，USB 會斷線約 1 秒再以新的裝置連上（PID 0x4052／0x4053／0x4054），電腦端的喇叭設定要各做一次。
+
+開發板不解碼 Dolby Atmos，由電腦解碼後以多聲道送出。在序列埠按 `p` 可列出各聲道的輸入峰值，確認電腦實際送出哪些聲道。
 
 ## 聲音設定
 
@@ -120,6 +123,20 @@ HD Std、HD Large、Spherical 的直達音濾波器與 S3 韌體的係數相同�
 覺得前方的聲音偏高、像從頭頂傳來時，可改用 Over-Ear。耳罩式耳機的聲音會再經過自己的耳廓，與假人頭的耳廓特徵疊在一起，容易讓位置偏高。Over-Ear 使用自己的一組早期反射，天花板反射較弱；5.1 與 7.1 都適用。
 
 主畫面的 VOLUME 與電腦的系統音量是同一個，滑桿刻度與 macOS 相同：在電腦上調，板子會跟著動；在板子上調，會以 UAC2 中斷訊息通知電腦同步。
+
+首頁上方的卡片有五種畫面，左右滑動切換，點一下也會換到下一種，並會記住上次的選擇：
+
+| 畫面 | 內容 |
+|---|---|
+| 電平表 | 各輸入聲道與輸出 L、R 的峰值 |
+| 頻譜 | 輸出的 27 段長條圖（1/3 倍頻程，40 Hz～16 kHz），橫線為峰值 |
+| 波形 | 輸出 L、R 各 20 ms，自動放大到看得清楚 |
+| 聲場 | 由上往下看，各喇叭依音量發光，中間的圓點是聆聽位置，依輸出音量發光；BYPASS 時只剩中間的圓點 |
+| 立體聲相位 | 越直代表越接近單聲道，越寬代表左右差異越大；下方為相關係數，負值表示左右反相 |
+
+頻譜、波形與相位不受音量影響，小音量時一樣看得清楚。
+
+底部右側的齒輪是設定頁，可用下拉選單選擇畫面語言（English、繁體中文、简体中文、日本語、한국어、Deutsch、Français、Español）與配色（六種），選好立即套用並會記住。序列埠訊息固定為英文。
 
 Tune 頁可選房間（Off、Studio（預設）、Cinema、Hall），並調整殘響量、頭圍、寬度、中置、環繞、重低音、低音與高音。頭圍請用皮尺量眉上一圈的長度，會影響左右定位的準確度。
 
@@ -151,12 +168,22 @@ S3 模式 2 是沒有耳廓特徵的球形頭模型，所以染色最低，但�
 ## 測試
 
 ```bash
-cc -O2 -std=gnu11 -Imain test_host/test_p4_dsp.c main/{fft_conv,late_reverb,resampler,brir_data,hrtf_engine}.c -lm -o /tmp/test_p4 && /tmp/test_p4 main/brir_data.bin
+cc -O2 -std=gnu11 -Imain test_host/test_p4_dsp.c main/{fft_conv,late_reverb,resampler,brir_data,hrtf_engine,vis_dsp}.c -lm -o /tmp/test_p4 && /tmp/test_p4 main/brir_data.bin
 ```
 
 `test_host/render_wav.c` 可離線渲染 5.1 或 7.1 音檔，`test_host/render_ui.c` 可在電腦上渲染儀表板畫面。
 
 重新產生 BRIR：`python3 tools/generate_brir_p4.py --kemar-dir <KEMAR full 資料夾> --out p4_local_dac/main/brir_data.bin`（在專案根目錄執行）。
+
+## 修改畫面文字或新增語言
+
+文字集中在 `main/ui_text.c`，每列一個項目、每欄一種語言。新增語言時，在 `ui_text.h` 的 `ui_lang_t` 加一項，並在每列補上一欄，然後更新字型（需要 Pillow，並先編譯過一次）：
+
+```bash
+python3 ../tools/generate_ui_font.py
+```
+
+字型只包含畫面用到的字元。目前的顯示方式適用拉丁字母與中日韓文字；阿拉伯文、希伯來文、泰文、印地文等需要由右至左排列或組合字形的文字，還需要另外處理。
 
 ## 已知事項
 
@@ -166,3 +193,5 @@ cc -O2 -std=gnu11 -Imain test_host/test_p4_dsp.c main/{fft_conv,late_reverb,resa
 - 調整後的設定在停止播放 3 秒後儲存；持續播放時最久延後 30 秒。
 
 HRTF 資料來源：MIT Media Lab KEMAR（Bill Gardner、Keith Martin，1994），<https://sound.media.mit.edu/resources/KEMAR.html>
+
+畫面字型：[Montserrat](https://github.com/JulietaUla/Montserrat) 與[思源黑體](https://github.com/adobe-fonts/source-han-sans)（SIL OFL 1.1，授權全文在 `licenses/`）

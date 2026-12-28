@@ -6,7 +6,7 @@
 #include "app_config.h"
 
 // =============================================================================
-// 5.1 / 7.1 -> 雙耳 HRTF 引擎 (ESP32-P4)
+// 5.1 / 7.1 / 7.1.4 -> 雙耳 HRTF 引擎 (ESP32-P4)
 //   直達音：KEMAR 最小相位 HRIR + 可調頭圍的分數延遲 ITD
 //   早期反射：每道反射以各自入射方向的實測 HRTF 濾波 (0-32 ms，頻域分割卷積)
 //   晚期殘響：16 線 FDN，雙耳相干度符合擴散場
@@ -38,6 +38,7 @@ typedef enum {
 typedef enum {
     HRTF_LAYOUT_51 = 0,         // 環繞 110 度
     HRTF_LAYOUT_71,             // 側環繞 90 度 + 後環繞 135 度
+    HRTF_LAYOUT_714,            // 7.1 + 天花板 4 聲道 (試驗：併入同側的前 / 後聲道)
     HRTF_LAYOUT_COUNT
 } hrtf_layout_t;
 
@@ -70,6 +71,7 @@ void hrtf_engine_set_params(const hrtf_params_t *p);    // 任意任務可呼叫
 void hrtf_engine_get_params(hrtf_params_t *p);
 void hrtf_engine_set_host_volume(float db, bool mute);  // UAC2 Feature Unit
 const char *hrtf_layout_name(uint32_t l);
+uint32_t    hrtf_layout_channels(uint32_t l);           // 含 LFE 的輸入聲道數
 const char *hrtf_profile_name(uint32_t p);
 const char *hrtf_room_name(uint32_t r);
 
@@ -82,3 +84,5 @@ void hrtf_engine_set_rate(uint32_t fs);
 void hrtf_engine_set_max_parts(uint32_t parts);         // 過載保護：限制卷積分割數 (4 的倍數)
 void hrtf_engine_process(const int32_t in[][AUDIO_IN_CHANNELS], float *out_l, float *out_r);
 void hrtf_engine_read_meters(hrtf_meters_t *m);         // 任意任務可呼叫
+void hrtf_engine_read_scope(float (*dst)[2], uint32_t n);        // 最近 n 個輸出樣本 (最舊的在前，已除去音量)，n <= 4096，供畫面使用
+void hrtf_engine_read_input_hold(float pk[AUDIO_IN_CHANNELS]);  // 上次呼叫以來的輸入最大峰值 (檢查電腦送出哪些聲道)

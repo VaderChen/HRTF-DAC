@@ -7,6 +7,10 @@ idf_component_register(
         "usb_descriptors.c"
         "ui.c"
         "ui_screen.c"
+        "ui_text.c"
+        "ui_font.c"
+        "ui_vis.c"
+        "vis_dsp.c"
         "hrtf_engine.c"
         "fft_conv.c"
         "late_reverb.c"
@@ -24,7 +28,7 @@ idf_component_register(
 )
 
 # DSP 核心以 -O3 編譯；允許以乘加指令合併運算
-set_source_files_properties(hrtf_engine.c fft_conv.c late_reverb.c resampler.c
+set_source_files_properties(hrtf_engine.c fft_conv.c late_reverb.c resampler.c vis_dsp.c ui_vis.c
     PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math;-fno-finite-math-only;-funroll-loops")
 
 # TinyUSB 需要找到本目錄的 tusb_config.h

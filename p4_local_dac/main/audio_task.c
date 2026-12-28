@@ -67,8 +67,9 @@ static void i2s_start(uint32_t fs)
 // 自我測試：每聲道 0.8 秒，1 秒間隔；LFE 用 60 Hz
 static bool selftest_fill(int32_t in[][AUDIO_IN_CHANNELS], uint32_t *pos, uint32_t fs)
 {
-    static const float freq[AUDIO_IN_CHANNELS] = { 440.0f, 554.4f, 659.3f, 60.0f, 392.0f, 493.9f, 349.2f, 466.2f };
-    const uint32_t channels = (usb_audio_layout() == HRTF_LAYOUT_71) ? 8U : 6U;
+    static const float freq[AUDIO_IN_CHANNELS] = { 440.0f, 554.4f, 659.3f, 60.0f, 392.0f, 493.9f, 349.2f, 466.2f,
+                                                    523.3f, 587.3f, 698.5f, 784.0f };
+    const uint32_t channels = hrtf_layout_channels(usb_audio_layout());
     const uint32_t slot = fs, on = fs * 8U / 10U, fade = fs / 100U;
     memset(in, 0, sizeof(int32_t) * AUDIO_IN_CHANNELS * B);
     for (uint32_t n = 0; n < B; n++, (*pos)++) {

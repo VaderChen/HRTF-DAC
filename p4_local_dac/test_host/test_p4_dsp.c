@@ -1,5 +1,5 @@
 // P4 版 DSP 主機端測試。於 p4_local_dac 目錄執行：
-//   cc -O2 -std=gnu11 -Imain test_host/test_p4_dsp.c main/{fft_conv,late_reverb,resampler,brir_data,hrtf_engine}.c -lm -o /tmp/test_p4 && /tmp/test_p4 main/brir_data.bin
+//   cc -O2 -std=gnu11 -Imain test_host/test_p4_dsp.c main/{fft_conv,late_reverb,resampler,brir_data,hrtf_engine,vis_dsp}.c -lm -o /tmp/test_p4 && /tmp/test_p4 main/brir_data.bin
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +11,7 @@
 #include "hrtf_engine.h"
 #include "late_reverb.h"
 #include "resampler.h"
+#include "vis_dsp.h"
 
 #define B DSP_BLOCK_FRAMES
 static int s_fail;
@@ -218,6 +219,19 @@ static void test_engine(const uint8_t *blob, size_t len, const char *dump)
     double e51 = 0; for (int i = 0; i < 32 * (int)B; i++) e51 += a[0][i] * a[0][i] + a[1][i] * a[1][i];
     CHECK(fabs(e51 - er71[1]) > 1e-4 && e51 > 0.3, "切回 5.1 後 SL 改用 110 度濾波 (能量 %.2f)", e51);
 
+    // 7.1.4：天花板聲道以 -3 dB 併入同側聲道，其餘聲道與 7.1 相同
+    static const int top[4][2] = { { AUDIO_CH_TFL, AUDIO_CH_FL }, { AUDIO_CH_TFR, AUDIO_CH_FR }, { AUDIO_CH_TBL, AUDIO_CH_BL }, { AUDIO_CH_TBR, AUDIO_CH_BR } };
+    p.layout = HRTF_LAYOUT_714; hrtf_engine_set_params(&p); settle();
+    static float hold[AUDIO_IN_CHANNELS]; int own = 1;
+    d = 0;
+    for (int k = 0; k < 4; k++) {
+        run_silence(60); engine_ir(top[k][1], b[0], b[1], 32); run_silence(60); hrtf_engine_read_input_hold(hold);
+        engine_ir(top[k][0], a[0], a[1], 32); hrtf_engine_read_input_hold(hold);
+        for (int c = 0; c < (int)AUDIO_IN_CHANNELS; c++) own &= (hold[c] > 0.4f) == (c == top[k][0]);
+        for (int e = 0; e < 2; e++) for (int i = 0; i < 32 * (int)B; i++) d = fmax(d, fabs(a[e][i] - 0.70710678 * b[e][i]));
+    }
+    CHECK(d < 1e-4 && own, "7.1.4 天花板聲道併入同側聲道，最大差異 %.1e，電平各自獨立", d);
+
     // 各種濾波器：左右對稱、響度一致 (7.1，含房間)
     p.layout = HRTF_LAYOUT_71;
     double sym = 0, emin = 1e9, emax = 0;
@@ -242,7 +256,7 @@ static void test_engine(const uint8_t *blob, size_t len, const char *dump)
     double phase = 0, prev[2] = {0}, dmax = 0; int first = 1;
     for (int blk = 0; blk < 4000; blk++) {
         if (blk % 200 == 100) {
-            int s = blk / 200; p.layout = (s / 3) % 2; p.profile = s % HRTF_PROFILE_COUNT; p.room = (s / 2) % 4; p.head_cm = 52 + s % 11; p.bypass = (s % 5) == 4; p.width = 1.0f + 0.1f * (s % 3); p.volume_db = -(float)(s % 4) * 3;
+            int s = blk / 200; p.layout = (s / 3) % HRTF_LAYOUT_COUNT; p.profile = s % HRTF_PROFILE_COUNT; p.room = (s / 2) % 4; p.head_cm = 52 + s % 11; p.bypass = (s % 5) == 4; p.width = 1.0f + 0.1f * (s % 3); p.volume_db = -(float)(s % 4) * 3;
             hrtf_engine_set_params(&p);
         }
         hrtf_engine_service();
@@ -250,11 +264,11 @@ static void test_engine(const uint8_t *blob, size_t len, const char *dump)
         hrtf_engine_process(s_in, s_l, s_r);
         for (uint32_t n = 0; n < B; n++) { if (!first) dmax = fmax(dmax, fmax(fabs(s_l[n] - prev[0]), fabs(s_r[n] - prev[1]))); prev[0] = s_l[n]; prev[1] = s_r[n]; first = 0; }
     }
-    // 最大合法斜率：七聲道 0.14 同相、每聲道雙耳增益 < 2.6、headroom 0.5
-    CHECK(dmax < 0.14 * 7 * 2.6 * 0.5 * 2 * M_PI * 1000 / 48000, "播放中切換 20 次設定，相鄰樣本最大跳動 %.4f", dmax);
+    // 最大合法斜率：七聲道加上 -3 dB 的四個天花板聲道 0.14 同相、每聲道雙耳增益 < 2.6、headroom 0.5
+    CHECK(dmax < 0.14 * 9.83 * 2.6 * 0.5 * 2 * M_PI * 1000 / 48000, "播放中切換 20 次設定，相鄰樣本最大跳動 %.4f", dmax);
 
     // 限幅器：全部聲道滿刻度
-    hrtf_params_default(&p); p.layout = HRTF_LAYOUT_71; p.room = HRTF_ROOM_CINEMA; p.bass_db = 6; hrtf_engine_set_params(&p); settle(); hrtf_engine_read_meters(&m);
+    hrtf_params_default(&p); p.layout = HRTF_LAYOUT_714; p.room = HRTF_ROOM_CINEMA; p.bass_db = 6; hrtf_engine_set_params(&p); settle(); hrtf_engine_read_meters(&m);
     double pk = 0;
     for (int blk = 0; blk < 800; blk++) {
         for (uint32_t n = 0; n < B; n++) for (int c = 0; c < (int)AUDIO_IN_CHANNELS; c++) s_in[n][c] = to_i32((rand() & 1) ? 1.0 : -1.0);
@@ -262,7 +276,7 @@ static void test_engine(const uint8_t *blob, size_t len, const char *dump)
         for (uint32_t n = 0; n < B; n++) pk = fmax(pk, fmax(fabs(s_l[n]), fabs(s_r[n])));
     }
     hrtf_engine_read_meters(&m);
-    CHECK(pk <= 0.9445 && m.limiter_db < -1, "八聲道滿刻度：輸出峰值 %.4f，限幅 %.1f dB", pk, m.limiter_db);
+    CHECK(pk <= 0.9445 && m.limiter_db < -1, "十二聲道滿刻度：輸出峰值 %.4f，限幅 %.1f dB", pk, m.limiter_db);
 
     // 低電平解析度：-60 dBFS、997 Hz
     hrtf_params_default(&p); hrtf_engine_set_params(&p); settle(); run_silence(1500);
@@ -292,6 +306,66 @@ static void test_engine(const uint8_t *blob, size_t len, const char *dump)
     }
 }
 
+static void test_vis(void)
+{
+    printf("5. 視覺化分析\n");
+    static float x[VIS_FRAMES][2], a[VIS_FRAMES][2], b[VIS_FRAMES][2];
+    float db[VIS_BANDS], worst = 0, leak = -200;
+    int wrong = 0;
+    CHECK(vis_dsp_init(), "記憶體配置");
+    for (int fs = 44100; fs <= 48000; fs += 3900) {
+        for (int k = 0; k < (int)VIS_BANDS; k++) {
+            const double w = 2 * M_PI * 1000 * pow(2, (k - 14) / 3.0) / fs;
+            for (uint32_t n = 0; n < VIS_FRAMES; n++) x[n][0] = x[n][1] = (float)sin(w * n + k);
+            vis_spectrum((const float (*)[2])x, (float)fs, db);
+            int top = 0;
+            for (int j = 0; j < (int)VIS_BANDS; j++) {
+                if (db[j] > db[top]) top = j;
+                if (k >= 8 && abs(j - k) > 1) leak = fmaxf(leak, db[j]);
+            }
+            wrong += top != k;
+            if (k >= 8) worst = fmaxf(worst, fabsf(db[k]));
+        }
+    }
+    CHECK(wrong == 0, "54 個頻帶中心音都落在正確的長條");
+    CHECK(worst < 0.5f && leak < -55, "250 Hz 以上滿刻度正弦波誤差 %.2f dB，相隔兩條以上洩漏 %.0f dB", worst, leak);
+    for (uint32_t n = 0; n < VIS_FRAMES; n++) x[n][1] = 0;
+    vis_spectrum((const float (*)[2])x, 48000, db);
+    CHECK(fabsf(db[26] + 3.0f) < 0.5f, "只有單聲道時為 %.2f dB", db[26]);
+
+    for (uint32_t n = 0; n < VIS_FRAMES; n++) { x[n][0] = (float)sin(0.03 * n); x[n][1] = x[n][0]; a[n][0] = x[n][0]; a[n][1] = -x[n][0]; b[n][0] = x[n][0]; b[n][1] = (float)cos(0.03 * n); }
+    const float c1 = vis_correlation((const float (*)[2])x, VIS_FRAMES), c2 = vis_correlation((const float (*)[2])a, VIS_FRAMES), c3 = vis_correlation((const float (*)[2])b, VIS_FRAMES);
+    CHECK(c1 > 0.999f && c2 < -0.999f && fabsf(c3) < 0.02f, "相關係數：同相 %.3f、反相 %.3f、90 度 %.3f", c1, c2, c3);
+    float shift = 0;
+    for (int s = 0; s < 50; s++) {
+        for (uint32_t n = 0; n < VIS_FRAMES; n++) x[n][0] = x[n][1] = (float)sin(0.05 * (n + 37 * s));
+        shift = fmaxf(shift, fabsf(x[vis_trigger((const float (*)[2])x, VIS_FRAMES / 2, VIS_FRAMES - 961)][0]));
+    }
+    CHECK(shift <= 0.051f, "波形觸發點固定在過零處 (偏差 %.3f)", shift);
+
+    // 引擎的輸出記錄：與音量無關，靜音時為零
+    static int32_t in[B][AUDIO_IN_CHANNELS];
+    static float ref[4096][2], got[4096][2];
+    float l[B], r[B], err = 0, pk = 0;
+    hrtf_params_t p; hrtf_params_default(&p); hrtf_engine_set_params(&p);
+    while (hrtf_engine_service()) { memset(in, 0, sizeof(in)); hrtf_engine_process((const int32_t (*)[AUDIO_IN_CHANNELS])in, l, r); }
+    for (int pass = 0; pass < 3; pass++) {
+        hrtf_engine_set_host_volume(pass == 1 ? -30.0f : 0.0f, pass == 2);
+        for (int t = 0; t < 1200; t++) {
+            for (uint32_t n = 0; n < B; n++) in[n][0] = (int32_t)(3e8 * sin(2 * M_PI * 3.0 * (t * (int)B + (int)n) / 1024.0));
+            hrtf_engine_process((const int32_t (*)[AUDIO_IN_CHANNELS])in, l, r);
+        }
+        hrtf_engine_read_scope(pass ? got : ref, 4096);
+        if (pass == 0) CHECK(ref[4095][0] == l[B - 1] && ref[4096 - B][1] == r[0], "記錄的最後一段就是目前輸出");
+        if (pass == 1) {
+            for (int n = 0; n < 4096; n++) { err = fmaxf(err, fabsf(got[n][0] - ref[n][0])); pk = fmaxf(pk, fabsf(ref[n][0])); }
+            CHECK(pk > 0.01f && err < 0.01f * pk, "音量 -30 dB 時記錄不變 (峰值 %.3f，差 %.1e)", pk, err);
+        }
+        if (pass == 2) CHECK(vis_peak((const float (*)[2])got, 4096) == 0.0f, "靜音時記錄為零");
+    }
+    hrtf_engine_set_host_volume(0.0f, false);
+}
+
 int main(int argc, char **argv)
 {
     size_t len; uint8_t *blob = load(argc > 1 ? argv[1] : "main/brir_data.bin", &len);
@@ -300,6 +374,7 @@ int main(int argc, char **argv)
     test_reverb();
     test_resampler();
     test_engine(blob, len, argc > 2 ? argv[2] : NULL);
+    test_vis();
     printf(s_fail ? "\n%d 項失敗\n" : "\n全部通過\n", s_fail);
     return s_fail != 0;
 }
