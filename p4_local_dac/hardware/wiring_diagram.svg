@@ -11,7 +11,7 @@
     .wire { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
   </style>
   <rect width="980" height="620" fill="#0f172a"/>
-<text x="28" y="34" class="title">p4_local_dac 硬體配線圖 — ESP32-P4-WIFI6-Touch-LCD-4.3 + GY-PCM5102 DAC</text>
+<text x="28" y="34" class="title">p4_local_dac 硬體配線圖 — ESP32-P4-WIFI6-Touch-LCD-4.3 + GY-PCM5102A DAC</text>
 <text x="28" y="54" class="subtitle">I2S: 44.1 / 48 kHz, 32-bit slot (BCK=GPIO2, LCK=GPIO3, DIN=GPIO4) | USB 2.0 High-Speed 5.1 / 7.1 24-bit | 3.3V Logic</text>
 
   <!-- 1. 開發板 -->
@@ -109,7 +109,7 @@
 
   <!-- 3. DAC -->
 <rect x="560" y="300" width="380" height="235" rx="10" fill="#3b0764" stroke="#a855f7" stroke-width="2"/>
-<text x="750" y="324" class="pcb-title" text-anchor="middle">GY-PCM5102 32-bit I2S DAC</text>
+<text x="750" y="324" class="pcb-title" text-anchor="middle">GY-PCM5102A 32-bit I2S DAC</text>
 <rect x="884" y="336" width="66" height="46" rx="4" fill="#334155" stroke="#cbd5e1" stroke-width="1.5"/>
 <text x="917" y="356" class="" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="bold">3.5mm</text>
 <text x="917" y="370" class="" text-anchor="middle" fill="#fde047" font-size="9">耳機輸出</text>
