@@ -20,7 +20,7 @@
 
 <p align="center">
   <img src="p4_local_dac/hardware/dac_solder_jumpers.jpg" alt="GY-PCM5102A solder jumpers" width="820">
-  <br><sub>GY-PCM5102A 裏面のはんだジャンパー（ESP32-P4 版の配線）：色付き部分の 2 点をはんだでつなぎます。1・2・4 は中央と L（GND）、3 は中央と H（3.3V）。3 点すべてはつながないでください。</sub>
+  <br><sub>GY-PCM5102A 裏面のはんだジャンパー（ESP32-P4 版の配線）：色付き部分の 2 点をはんだでつなぎます。1・2・4 は中央と GND（6 つの穴に近い側）、3 は中央と 3.3V（遠い側）。3 点すべてはつながないでください。基板の H／L 印字は逆の場合があるので、先にテスターで GND を確認してください</sub>
 </p>
 
 ## バージョンの選択

@@ -20,7 +20,7 @@ Turn an **Arduino Nano ESP32 (ESP32-S3)** into a driverless **5.1-channel USB Au
 
 <p align="center">
   <img src="p4_local_dac/hardware/dac_solder_jumpers.jpg" alt="GY-PCM5102A solder jumpers" width="820">
-  <br><sub>GY-PCM5102A back-side jumpers (ESP32-P4 wiring): solder the two pads under each colored block. 1, 2, 4: middle to L (GND). 3: middle to H (3.3V). Never join all three.</sub>
+  <br><sub>GY-PCM5102A back-side jumpers (ESP32-P4 wiring): solder the two pads under each colored block. 1, 2, 4: middle to GND (the pad nearest the six holes). 3: middle to 3.3V (the pad farthest from them). Never join all three. The printed H/L can be reversed, so find GND with a meter first.</sub>
 </p>
 
 ## Choose a Version

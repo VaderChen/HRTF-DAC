@@ -115,15 +115,15 @@
 <text x="917" y="370" class="" text-anchor="middle" fill="#fde047" font-size="9">耳機輸出</text>
 <rect x="732" y="392" width="196" height="110" rx="6" fill="#1e1b4b" stroke="#818cf8" stroke-width="1"/>
 <text x="742" y="410" class="warn">背面焊點（出廠未焊，必做）</text>
-<text x="742" y="427" class="pin-sub">H1L (FLT)</text>
-<text x="822" y="427" class="pin-sub">中間點接 L</text>
-<text x="742" y="443" class="pin-sub">H2L (DEMP)</text>
-<text x="822" y="443" class="pin-sub">中間點接 L</text>
-<text x="742" y="459" class="pin-sub">H3L (XSMT)</text>
-<text x="822" y="459" class="warn">中間點接 H</text>
-<text x="742" y="475" class="pin-sub">H4L (FMT)</text>
-<text x="822" y="475" class="pin-sub">中間點接 L</text>
-<text x="742" y="492" class="warn">第 3 組沒接 H 會完全沒聲音</text>
+<text x="742" y="427" class="pin-sub">1 (FLT)</text>
+<text x="822" y="427" class="pin-sub">中間點接 GND</text>
+<text x="742" y="443" class="pin-sub">2 (DEMP)</text>
+<text x="822" y="443" class="pin-sub">中間點接 GND</text>
+<text x="742" y="459" class="pin-sub">3 (XSMT)</text>
+<text x="822" y="459" class="warn">中間點接 3.3V</text>
+<text x="742" y="475" class="pin-sub">4 (FMT)</text>
+<text x="822" y="475" class="pin-sub">中間點接 GND</text>
+<text x="742" y="492" class="warn">第 3 組沒接 3.3V 會沒聲音</text>
 <text x="735" y="344" class="pin-sub" text-anchor="middle">模組板邊順序：VIN GND LCK DIN BCK SCK</text>
 
   <!-- 走線 -->
@@ -158,6 +158,6 @@
 <text x="588" y="510" class="pin-lbl">DIN</text>
 
 <text x="40" y="566" class="note">⚠️ 接線前先拔掉 USB。SCK 沒接地會沒聲音；也可以改把 DAC 正面 SCK 旁的兩個焊點短路，兩者擇一。</text>
-<text x="40" y="586" class="note">　 焊完用電表檢查：1、2、4 的中間點與 GND 相通，3 的中間點與 3.3V 相通，3.3V 與 GND 沒有短路。</text>
+<text x="40" y="586" class="note">　 焊前用電表確認 GND 點，板上 H／L 印字可能相反。焊完 1、2、4 的中間點與 GND 相通，第 3 組與 GND 不通，通電後約 3.3V。</text>
 <text x="40" y="606" class="note">　 DAC 焊 L 型排針（正面、針朝板外），用公對母杜邦線 20 cm。有底噪時，可在 DAC 的 VIN 與 GND 之間並聯 100uF + 0.1uF 電容。</text>
 </svg>
