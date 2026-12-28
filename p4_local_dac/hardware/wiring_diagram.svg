@@ -159,5 +159,5 @@
 
 <text x="40" y="566" class="note">⚠️ 接線前先拔掉 USB。SCK 沒接地會沒聲音；也可以改把 DAC 正面 SCK 旁的兩個焊點短路，兩者擇一。</text>
 <text x="40" y="586" class="note">　 焊完用電表檢查：1、2、4 的中間點與 GND 相通，3 的中間點與 3.3V 相通，3.3V 與 GND 沒有短路。</text>
-<text x="40" y="606" class="note">　 DAC 焊 L 型排針（正面、針朝板外），用公對母杜邦線 15～20 cm。有底噪時，可在 DAC 的 VIN 與 GND 之間並聯 100uF + 0.1uF 電容。</text>
+<text x="40" y="606" class="note">　 DAC 焊 L 型排針（正面、針朝板外），用公對母杜邦線 20 cm。有底噪時，可在 DAC 的 VIN 與 GND 之間並聯 100uF + 0.1uF 電容。</text>
 </svg>
