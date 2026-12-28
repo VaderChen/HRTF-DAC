@@ -39,11 +39,11 @@ static void engine_feed(int blocks)
         for (uint32_t n = 0; n < DSP_BLOCK_FRAMES; n++, t++) {
             const float s = (float)t / 48000.0f, beat = expf(-6.0f * fmodf(s, 0.5f));
             for (uint32_t c = 0; c < AUDIO_IN_CHANNELS; c++) {
-                const float white = (float)rand() / (float)RAND_MAX - 0.5f, f0 = 110.0f * (1.0f + 0.5f * (float)(c % 4U));
+                const float white = (float)rand() / (float)RAND_MAX - 0.5f, f0 = 220.0f * (1.0f + 0.25f * (float)(c % 4U));
                 lp[c] += 0.08f * (white - lp[c]);
-                float x = 0.35f * lp[c] + 0.10f * white * beat;
+                float x = 0.60f * lp[c] + 0.35f * white * beat;
                 for (int h = 1; h < 6; h++) x += 0.10f / (float)h * sinf(6.2831853f * f0 * (float)h * s + (float)c);
-                if (c == AUDIO_CH_LFE) x = 0.5f * beat * sinf(6.2831853f * 50.0f * s);
+                if (c == AUDIO_CH_LFE) x = 0.2f * beat * sinf(6.2831853f * 50.0f * s);
                 in[n][c] = (int32_t)(1.6e9f * x * (c < 4U ? 1.0f : 0.35f));
             }
         }
@@ -81,7 +81,7 @@ int main(int argc, char **argv)
         pv.vis = v;
         lv_obj_clean(lv_screen_active());
         ui_screen_create(lv_screen_active(), &pv);
-        for (int i = 0; i < 60; i++) { engine_feed(12); ui_screen_update(&m); s_ms += 33; lv_timer_handler(); }
+        for (int i = 0; i < 63; i++) { engine_feed(12); ui_screen_update(&m); s_ms += 33; lv_timer_handler(); }
         char q[512]; snprintf(q, sizeof(q), "%s/vis%u.raw", dir, v);
         FILE *f = fopen(q, "wb"); fwrite(s_fb, 1, sizeof(s_fb), f); fclose(f);
     }
