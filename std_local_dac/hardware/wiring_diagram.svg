@@ -135,9 +135,9 @@
     <!-- Rear Jumper Box -->
     <rect x="148" y="128" width="170" height="64" rx="6" fill="#1e1b4b" stroke="#818cf8" stroke-width="1"/>
     <text x="156" y="145" fill="#fde047" font-size="10" font-weight="bold">背面焊點檢查 (預設)</text>
-    <text x="156" y="160" class="pin-sub">H1L(FLT)=L  H2L(DEMP)=L</text>
-    <text x="156" y="174" class="pin-sub">H3L(XSMT)=H H4L(FMT)=L</text>
-    <text x="156" y="187" class="pin-sub">建議 VCC-GND 並聯 100uF</text>
+    <text x="156" y="160" class="pin-sub">1 FLT, 2 DEMP, 4 FMT = GND</text>
+    <text x="156" y="174" class="pin-sub">3 XSMT = 3.3V (接錯會靜音)</text>
+    <text x="156" y="187" fill="#fde047" font-size="10">H/L 印字可能相反，用電表確認</text>
   </g>
 
   <!-- ==================== WIRES ==================== -->

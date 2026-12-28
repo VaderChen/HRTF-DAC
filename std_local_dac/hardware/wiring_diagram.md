@@ -25,10 +25,14 @@
 1. **PCM5102A `SCK` 腳位務必接 `GND`：**
    本專案不輸出外部 MCLK，需將 `SCK` 接地讓 PCM5102A 啟用內部 PLL 從 `BCK` 自動倍頻產生主時脈，若懸空會完全無聲。
 2. **紫色 GY-PCM5102A 模組背面 4 組焊點檢查：**
-   - `H1L` (`FLT` 濾波模式) → 接 **`L`** (Normal latency)
-   - `H2L` (`DEMP` 去加重) → 接 **`L`** (Off)
-   - `H3L` (`XSMT` 軟靜音) → 接 **`H`** (3.3V，Unmute！若誤接 L 會靜音)
-   - `H4L` (`FMT` 音訊格式) → 接 **`L`** (Standard Philips I2S)
+   > **不要只看板上的 H／L 印字。** 有些板子（背面有 MW 標誌）的 H／L 印反了，印 `H` 的一側其實是 GND。每組三個點中，靠六個孔（`SCK`～`VIN`）的一側是 GND，中間是訊號，另一側是 3.3V。焊之前先斷電，用電表找出與 `GND` 孔相通的那一點。
+
+   - `H1L` (`FLT` 濾波模式) → 中間點接 **GND** (Normal latency)
+   - `H2L` (`DEMP` 去加重) → 中間點接 **GND** (Off)
+   - `H3L` (`XSMT` 軟靜音) → 中間點接 **3.3V** (Unmute！若誤接 GND 會靜音)
+   - `H4L` (`FMT` 音訊格式) → 中間點接 **GND** (Standard Philips I2S)
+   - 同一組的三個點不要全部連起來，3.3V 會和 GND 短路。
+   - 焊完斷電檢查：板邊的 `FLT`、`DEMP`、`FMT` 孔與 `GND` 相通，`XSMT` 孔與 `GND` 不通。焊點位置見[這張圖](../../p4_local_dac/hardware/dac_solder_jumpers.jpg)。
 3. **降低 USB 底噪建議：**
    - 在 PCM5102A 的 `VIN` 與 `GND` 腳位旁並聯一顆 **100 µF 電解電容 + 0.1 µF 陶瓷電容**。
    - OLED 螢幕的電源與接地線盡量直接拉回 Nano ESP32 的 `3.3V` / `GND`，避免與 PCM5102A 共用細長串聯地線產生 15Hz 螢幕更新電流底噪。
