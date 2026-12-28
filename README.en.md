@@ -12,20 +12,44 @@ Turn an **Arduino Nano ESP32 (ESP32-S3)** into a driverless **5.1-channel USB Au
   <img src="std_local_dac/hardware/wiring_diagram.svg" alt="std_local_dac Wiring Diagram" width="820">
 </p>
 
+## Choose a Version
+
+This repository holds two independent firmware versions. Build the one that matches your board:
+
+| | ESP32-S3 (`std_local_dac`) | ESP32-P4 (`p4_local_dac`) |
+| :--- | :--- | :--- |
+| Board | Arduino Nano ESP32 | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 |
+| USB input | 5.1, 16-bit / 44.1 kHz | 5.1 / 7.1 switchable, 24-bit / 44.1 and 48 kHz |
+| HRTF filters | Up to 224 taps, 5 models | 1536 taps (early reflections included), 7 profiles |
+| Display | 128×64 OLED (optional) | 4.3" touchscreen (on board) |
+| DAC | PCM5102A, or direct PDM output without a DAC | PCM5102A |
+| Toolchain | PlatformIO or ESP-IDF | ESP-IDF 6.0.1 or later |
+
+```bash
+./build.sh                    # Interactive menu: pick a version and an action
+./build.sh s3 flash           # Build and flash the ESP32-S3 version (add sh1106, pdm or sh1106_pdm)
+./build.sh p4 flash           # Build and flash the ESP32-P4 version
+```
+
+`build.sh` runs on macOS and Linux. The rest of this page covers the ESP32-S3 version. For the ESP32-P4 version, see [p4_local_dac/README.md](p4_local_dac/README.md) (Traditional Chinese) and its [wiring diagram](p4_local_dac/hardware/wiring_diagram.svg).
+
 ## Repository Layout
 
 ```text
 .
-├── std_local_dac/                      # [Phase 1] Standalone Local DAC + OLED + 3D Enclosure
+├── build.sh                            # Build entry point: choose ESP32-S3 or ESP32-P4
+├── std_local_dac/                      # [ESP32-S3] [Phase 1] Standalone Local DAC + OLED + 3D Enclosure
 │   ├── main/                           # UAC2 5.1 + CDC composite, HRTF DSP, I2S DAC, OLED VU meter
 │   ├── test_host/                      # Host C unit tests (ring buffer, ITD/ILD, saturation)
 │   └── hardware/
 │       ├── wiring_diagram.svg / .md    # Vector wiring diagram & hardware checklist
 │       └── enclosure/                  # Bambu Studio .3mf enclosure + parametric OpenSCAD source
+├── p4_local_dac/                       # [ESP32-P4] 5.1 / 7.1, 1536-tap BRIR, 4.3" touchscreen
 ├── ext_wifi_lossless/                  # [Phase 2] Lossless Wi-Fi Audio (🚧 WIP / Untested on Hardware)
 │   ├── tx_usb_hrtf_wifi/               # TX (ESP32-S3): USB 5.1 -> HRTF -> Lossless UDP stream
 │   └── rx_wifi_dac/                    # RX (ESP32/S3): Jitter Buffer + ASRC -> PCM5102A DAC
 └── tools/
+    ├── generate_brir_p4.py             # BRIR data generator for the ESP32-P4 version
     ├── generate_hrir_profiles.py       # MIT 512-tap Master True DF-EQ / Spherical -> 5-profile 224-tap HRIR generator
     └── kemar_to_header.py              # Legacy single-profile KEMAR WAV converter
 ```
@@ -66,7 +90,7 @@ Switch seamlessly with zero clicks/pops during live playback across **5 HRIR pro
 | **`Extreme`** | Target 224t (auto-guarded at **212 taps**) | Full Ultra-HD spatial pipeline with real-time anti-overload safety step-down | **6-point 5th-order Lagrange** (>96 dB SNR) | **~1363 µs** | **~93.9%** |
 | **`Classic`** *(Preserved)* | Fixed **128 taps** | Classic 4-tap early reflections + 120 Hz 2nd-order Butterworth (12 dB/oct) + full-band M/S width | **4-point Cubic Hermite** | **~950 µs** | **~65.5%** |
 
-## Hardware Wiring (`std_local_dac`)
+## Hardware Wiring (ESP32-S3, `std_local_dac`)
 
 See [wiring_diagram.md](std_local_dac/hardware/wiring_diagram.md) for full details:
 
@@ -78,7 +102,7 @@ See [wiring_diagram.md](std_local_dac/hardware/wiring_diagram.md) for full detai
 
 **Without PCM5102A (direct output from the Nano)**: build a `*_pdm` environment and `D2` (left) / `D3` (right) output a PDM signal directly. Add an RC low-pass filter on each (1 kΩ in series + 10 nF to GND), then a 1 µF DC-blocking capacitor into the line-in of powered speakers or an amplifier. The ESP32-S3 has no built-in DAC, so quality and level are below the PCM5102A; driving headphones directly is not recommended.
 
-## Build & Flash
+## Build & Flash (ESP32-S3)
 
 Supports **ESP-IDF (v5.x / v6.x)** or **PlatformIO**:
 

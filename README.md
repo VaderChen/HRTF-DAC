@@ -12,20 +12,44 @@
   <img src="std_local_dac/hardware/wiring_diagram.svg" alt="std_local_dac Wiring Diagram" width="820">
 </p>
 
+## 選擇版本
+
+同一個專案有兩個獨立的韌體版本，依手上的開發板擇一編譯：
+
+| | ESP32-S3 版（`std_local_dac`） | ESP32-P4 版（`p4_local_dac`） |
+| :--- | :--- | :--- |
+| 開發板 | Arduino Nano ESP32 | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 |
+| USB 輸入 | 5.1，16-bit / 44.1 kHz | 5.1 / 7.1 可切換，24-bit / 44.1、48 kHz |
+| HRTF 濾波 | 最高 224 taps，5 種模型 | 1536 taps（含早期反射），7 種 Profile |
+| 螢幕 | 128×64 OLED（選配） | 4.3 吋觸控螢幕（板載） |
+| DAC | PCM5102A，或不接 DAC 直接 PDM 輸出 | PCM5102A |
+| 編譯工具 | PlatformIO 或 ESP-IDF | ESP-IDF 6.0.1 以上 |
+
+```bash
+./build.sh                    # 互動選單，選擇版本與動作
+./build.sh s3 flash           # 編譯並燒錄 ESP32-S3 版（可加 sh1106、pdm、sh1106_pdm）
+./build.sh p4 flash           # 編譯並燒錄 ESP32-P4 版
+```
+
+`build.sh` 適用於 macOS 與 Linux。以下內容以 ESP32-S3 版為主，ESP32-P4 版請見 [p4_local_dac/README.md](p4_local_dac/README.md) 與[接線圖](p4_local_dac/hardware/wiring_diagram.svg)。
+
 ## 專案結構
 
 ```text
 .
-├── std_local_dac/                      # 【區塊一】純本地 DAC 驗證版 (單板 + OLED + 外殼)
+├── build.sh                            # 編譯入口：選擇 ESP32-S3 或 ESP32-P4 版
+├── std_local_dac/                      # 【ESP32-S3 版】【區塊一】純本地 DAC 驗證版 (單板 + OLED + 外殼)
 │   ├── main/                           # UAC2 5.1 + CDC 複合裝置、HRTF DSP、I2S DAC、OLED 5.1 VU 表
 │   ├── test_host/                      # 本機 C 單元測試 (Ring Buffer、ITD/ILD、飽和防溢位)
 │   └── hardware/
 │       ├── wiring_diagram.svg / .md    # 硬體向量配線圖與接線手冊
 │       └── enclosure/                  # 拓竹 Bambu Studio .3mf 外殼 + OpenSCAD 參數原始檔
+├── p4_local_dac/                       # 【ESP32-P4 版】5.1 / 7.1、1536-tap BRIR、4.3 吋觸控螢幕
 ├── ext_wifi_lossless/                  # 【區塊二】雙板 Wi-Fi 無損無線傳輸版 (🚧 開發中／尚未實機測試)
 │   ├── tx_usb_hrtf_wifi/               # 發射端 (TX)：ESP32-S3 UAC2 5.1 -> HRTF -> 單播無損 UDP
 │   └── rx_wifi_dac/                    # 接收端 (RX)：ESP32/S3 -> Jitter Buffer + ASRC -> PCM5102A
 └── tools/
+    ├── generate_brir_p4.py             # ESP32-P4 版 BRIR 資料產生器
     ├── generate_hrir_profiles.py       # MIT 512-tap 母帶全球面 DF-EQ / 球面繞射 -> 5 組 224-tap HRIR 產生器
     └── kemar_to_header.py              # 舊版單一模型 KEMAR WAV 轉換腳本
 ```
@@ -66,7 +90,7 @@
 | **`Extreme`** | 目標 224t（防過載保護鎖定 **212 taps**） | 同上完整 Ultra-HD 空間聲學管線（附自動退階安全保護） | **6 點 5 階 Lagrange** (>96 dB SNR) | **~1363 µs** | **~93.9%** |
 | **`Classic`** *(經典保留)* | 固定 **128 taps** | 既有輕量 4 抽頭早期反射 + 120 Hz 二階 Butterworth (12 dB/oct) + 全頻段 M/S 寬度 | **4 點 3 階 Cubic Hermite** | **~950 µs** | **~65.5%** |
 
-## 硬體接線（`std_local_dac`）
+## 硬體接線（ESP32-S3 版，`std_local_dac`）
 
 詳見 [wiring_diagram.md](std_local_dac/hardware/wiring_diagram.md)：
 
@@ -78,7 +102,7 @@
 
 **不接 PCM5102A（Nano 直接輸出）**：以 `*_pdm` 環境編譯，`D2`（左）/ `D3`（右）直接輸出 PDM 訊號，各接一組 RC 低通濾波（1 kΩ 串聯 + 10 nF 對地），再經 1 µF 隔直電容接到主動喇叭或擴大機的 Line-in。ESP32-S3 沒有內建 DAC，音質與音量都不如 PCM5102A，不建議直接推耳機。
 
-## 快速編譯與燒錄
+## 快速編譯與燒錄（ESP32-S3 版）
 
 支援 **ESP-IDF (v5.x / v6.x)** 或 **PlatformIO**：
 

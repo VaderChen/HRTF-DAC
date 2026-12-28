@@ -12,20 +12,44 @@
   <img src="std_local_dac/hardware/wiring_diagram.svg" alt="std_local_dac Wiring Diagram" width="820">
 </p>
 
+## 버전 선택
+
+이 저장소에는 서로 독립된 두 가지 펌웨어가 있습니다. 가지고 있는 보드에 맞는 버전을 빌드하세요:
+
+| | ESP32-S3 버전 (`std_local_dac`) | ESP32-P4 버전 (`p4_local_dac`) |
+| :--- | :--- | :--- |
+| 보드 | Arduino Nano ESP32 | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 |
+| USB 입력 | 5.1, 16-bit / 44.1 kHz | 5.1 / 7.1 전환, 24-bit / 44.1, 48 kHz |
+| HRTF 필터 | 최대 224 taps, 5개 모델 | 1536 taps(초기 반사 포함), 7개 프로파일 |
+| 화면 | 128×64 OLED (선택) | 4.3인치 터치스크린 (보드 내장) |
+| DAC | PCM5102A 또는 DAC 없이 PDM 직접 출력 | PCM5102A |
+| 빌드 도구 | PlatformIO 또는 ESP-IDF | ESP-IDF 6.0.1 이상 |
+
+```bash
+./build.sh                    # 대화형 메뉴에서 버전과 동작 선택
+./build.sh s3 flash           # ESP32-S3 버전 빌드 및 플래싱 (sh1106, pdm, sh1106_pdm 추가 가능)
+./build.sh p4 flash           # ESP32-P4 버전 빌드 및 플래싱
+```
+
+`build.sh`는 macOS와 Linux에서 동작합니다. 아래 내용은 주로 ESP32-S3 버전에 대한 설명입니다. ESP32-P4 버전은 [p4_local_dac/README.md](p4_local_dac/README.md)(번체 중국어)와 [배선도](p4_local_dac/hardware/wiring_diagram.svg)를 참고하세요.
+
 ## 프로젝트 구조
 
 ```text
 .
-├── std_local_dac/                      # [1단계] 로컬 DAC 검증 버전 (단일 보드 + OLED + 케이스)
+├── build.sh                            # 빌드 진입점: ESP32-S3 또는 ESP32-P4 버전 선택
+├── std_local_dac/                      # [ESP32-S3 버전] [1단계] 로컬 DAC 검증 버전 (단일 보드 + OLED + 케이스)
 │   ├── main/                           # UAC2 5.1 + CDC 복합 장치, HRTF DSP, I2S DAC, OLED VU 미터
 │   ├── test_host/                      # 호스트 C 단위 테스트 (링 버퍼, ITD/ILD, 클리핑 보호)
 │   └── hardware/
 │       ├── wiring_diagram.svg / .md    # 벡터 배선도 및 연결 가이드
 │       └── enclosure/                  # Bambu Studio 전용 .3mf 케이스 + OpenSCAD 원본
+├── p4_local_dac/                       # [ESP32-P4 버전] 5.1 / 7.1, 1536-tap BRIR, 4.3인치 터치스크린
 ├── ext_wifi_lossless/                  # [2단계] Wi-Fi 무손실 무선 전송 버전 (🚧 개발 중 / 실기 미테스트)
 │   ├── tx_usb_hrtf_wifi/               # 송신기(TX): ESP32-S3 UAC2 5.1 -> HRTF -> 유니캐스트 UDP
 │   └── rx_wifi_dac/                    # 수신기(RX): ESP32/S3 -> Jitter Buffer + ASRC -> PCM5102A
 └── tools/
+    ├── generate_brir_p4.py             # ESP32-P4 버전 BRIR 데이터 생성기
     ├── generate_hrir_profiles.py       # MIT 512-tap 마스터 전구면 DF-EQ / 구체 회절 -> 5종 224-tap HRIR 생성기
     └── kemar_to_header.py              # 구버전 단일 모델 KEMAR WAV 변환 스크립트
 ```
@@ -66,7 +90,7 @@
 | **`Extreme`** | 목표 224t (과부하 가드 **212 taps**) | 전체 Ultra-HD 공간 음향 파이프라인 (실시간 과부하 보호 가드 포함) | **6점 5차 Lagrange** (>96 dB SNR) | **~1363 µs** | **~93.9%** |
 | **`Classic`** *(기존 유지)* | 고정 **128 taps** | 기존 경량 4탭 초기 반사 + 120 Hz 2차 Butterworth (12 dB/oct) + 전대역 M/S 폭 | **4점 Cubic Hermite** | **~950 µs** | **~65.5%** |
 
-## 하드웨어 배선 (`std_local_dac`)
+## 하드웨어 배선 (ESP32-S3 버전, `std_local_dac`)
 
 자세한 내용은 [wiring_diagram.md](std_local_dac/hardware/wiring_diagram.md)를 참고하세요:
 
@@ -78,7 +102,7 @@
 
 **PCM5102A 없이 (Nano에서 직접 출력)**: `*_pdm` 환경으로 빌드하면 `D2`(왼쪽) / `D3`(오른쪽)에서 PDM 신호를 직접 출력합니다. 각각 RC 로우패스 필터(직렬 1 kΩ + GND로 10 nF)를 거친 뒤 1 µF DC 차단 커패시터를 통해 액티브 스피커나 앰프의 라인 입력에 연결하세요. ESP32-S3에는 내장 DAC가 없어 음질과 음량 모두 PCM5102A보다 낮으며, 헤드폰 직접 구동은 권장하지 않습니다.
 
-## 빌드 및 플래싱
+## 빌드 및 플래싱 (ESP32-S3 버전)
 
 **ESP-IDF (v5.x / v6.x)** 또는 **PlatformIO**를 지원합니다:
 
