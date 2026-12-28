@@ -1,0 +1,249 @@
+#include "usb_audio.h"
+
+#include <math.h>
+#include "esp_check.h"
+#include "esp_log.h"
+#include "esp_private/usb_phy.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "tusb.h"
+#include "hrtf_engine.h"
+
+static const char *TAG = "usb";
+
+#define VOL_MIN_256 (-60 * 256)
+#define VOL_MAX_256 0
+#define VOL_RES_256 128             // 0.5 dB
+
+#define RECONNECT_US 800000         // 斷線時間需夠長，電腦才會視為新裝置並重新讀取聲道數
+
+void usb_descriptors_set_layout(bool is_71);
+
+static ring_t *s_ring;
+static _Atomic uint8_t  s_layout;
+static _Atomic bool     s_switching;
+static _Atomic uint32_t s_rate = AUDIO_RATE_DEFAULT;
+static _Atomic bool     s_streaming;
+static _Atomic uint32_t s_packets, s_bad;
+static int16_t s_vol_256;
+static bool    s_mute;
+
+static void apply_volume(void)
+{
+    hrtf_engine_set_host_volume((float)s_vol_256 / 256.0f, s_mute || s_vol_256 <= VOL_MIN_256);
+}
+
+// =============================================================================
+// UAC2 控制請求
+// =============================================================================
+bool tud_audio_get_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p)
+{
+    const audio_control_request_t *req = (const audio_control_request_t *)p;
+
+    if (req->bEntityID == UAC_ENTITY_CLOCK) {
+        if (req->bControlSelector == AUDIO_CS_CTRL_SAM_FREQ && req->bRequest == AUDIO_CS_REQ_CUR) {
+            audio_control_cur_4_t cur = { .bCur = (int32_t)atomic_load(&s_rate) };
+            return tud_audio_buffer_and_schedule_control_xfer(rhport, p, &cur, sizeof(cur));
+        }
+        if (req->bControlSelector == AUDIO_CS_CTRL_SAM_FREQ && req->bRequest == AUDIO_CS_REQ_RANGE) {
+            audio_control_range_4_n_t(2) range = {
+                .wNumSubRanges = 2,
+                .subrange = { { AUDIO_RATE_44K1, AUDIO_RATE_44K1, 0 }, { AUDIO_RATE_48K, AUDIO_RATE_48K, 0 } },
+            };
+            return tud_audio_buffer_and_schedule_control_xfer(rhport, p, &range, sizeof(range));
+        }
+        if (req->bControlSelector == AUDIO_CS_CTRL_CLK_VALID && req->bRequest == AUDIO_CS_REQ_CUR) {
+            audio_control_cur_1_t cur = { .bCur = 1 };
+            return tud_audio_buffer_and_schedule_control_xfer(rhport, p, &cur, sizeof(cur));
+        }
+    } else if (req->bEntityID == UAC_ENTITY_FEATURE) {
+        if (req->bControlSelector == AUDIO_FU_CTRL_MUTE && req->bRequest == AUDIO_CS_REQ_CUR) {
+            audio_control_cur_1_t cur = { .bCur = s_mute };
+            return tud_audio_buffer_and_schedule_control_xfer(rhport, p, &cur, sizeof(cur));
+        }
+        if (req->bControlSelector == AUDIO_FU_CTRL_VOLUME && req->bRequest == AUDIO_CS_REQ_CUR) {
+            audio_control_cur_2_t cur = { .bCur = s_vol_256 };
+            return tud_audio_buffer_and_schedule_control_xfer(rhport, p, &cur, sizeof(cur));
+        }
+        if (req->bControlSelector == AUDIO_FU_CTRL_VOLUME && req->bRequest == AUDIO_CS_REQ_RANGE) {
+            audio_control_range_2_n_t(1) range = {
+                .wNumSubRanges = 1,
+                .subrange = { { VOL_MIN_256, VOL_MAX_256, VOL_RES_256 } },
+            };
+            return tud_audio_buffer_and_schedule_control_xfer(rhport, p, &range, sizeof(range));
+        }
+    }
+    return false;       // 不支援的請求回覆 STALL
+}
+
+bool tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p, uint8_t *buf)
+{
+    (void)rhport;
+    const audio_control_request_t *req = (const audio_control_request_t *)p;
+    if (req->bRequest != AUDIO_CS_REQ_CUR) {
+        return false;
+    }
+    if (req->bEntityID == UAC_ENTITY_CLOCK && req->bControlSelector == AUDIO_CS_CTRL_SAM_FREQ && req->wLength == 4) {
+        uint32_t fs;
+        memcpy(&fs, buf, 4);
+        if (fs != AUDIO_RATE_44K1 && fs != AUDIO_RATE_48K) {
+            return false;
+        }
+        atomic_store(&s_rate, fs);          // DSP 任務於下一個區塊重設 I2S 與濾波器
+        return true;
+    }
+    if (req->bEntityID == UAC_ENTITY_FEATURE && req->bControlSelector == AUDIO_FU_CTRL_MUTE && req->wLength == 1) {
+        s_mute = buf[0] != 0;
+        apply_volume();
+        return true;
+    }
+    if (req->bEntityID == UAC_ENTITY_FEATURE && req->bControlSelector == AUDIO_FU_CTRL_VOLUME && req->wLength == 2) {
+        memcpy(&s_vol_256, buf, 2);
+        apply_volume();
+        return true;
+    }
+    return false;
+}
+
+bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p)
+{
+    (void)rhport;
+    atomic_store(&s_streaming, tu_u16_low(p->wValue) != 0);
+    return true;
+}
+
+bool tud_audio_set_itf_close_ep_cb(uint8_t rhport, tusb_control_request_t const *p)
+{
+    (void)rhport;
+    (void)p;
+    atomic_store(&s_streaming, false);
+    return true;
+}
+
+// 每 125 us 一次：封包直接搬入環形緩衝區 (TinyUSB 0.19 的音訊 FIFO 沒有互斥鎖，可於 ISR 讀取)
+bool IRAM_ATTR tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes, uint8_t func_id, uint8_t ep_out, uint8_t alt)
+{
+    (void)rhport;
+    (void)func_id;
+    (void)ep_out;
+    (void)alt;
+    // USB 順序 -> 內部順序 (FL FR FC LFE SL SR BL BR)
+    static const DRAM_ATTR uint8_t map[HRTF_LAYOUT_COUNT][UAC_MAX_CHANNELS] = {
+        { AUDIO_CH_FL, AUDIO_CH_FR, AUDIO_CH_FC, AUDIO_CH_LFE, AUDIO_CH_SL, AUDIO_CH_SR, 0, 0 },
+        { AUDIO_CH_FL, AUDIO_CH_FR, AUDIO_CH_FC, AUDIO_CH_LFE, AUDIO_CH_BL, AUDIO_CH_BR, AUDIO_CH_SL, AUDIO_CH_SR },
+    };
+    static int32_t buf[CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX / 4];
+    static int32_t frames[UAC_EP_SIZE(UAC_MAX_CHANNELS) / 24 + 1][AUDIO_IN_CHANNELS];
+    const uint8_t layout = atomic_load_explicit(&s_layout, memory_order_relaxed);
+    const uint32_t ch = (layout == HRTF_LAYOUT_71) ? 8U : 6U, frame_bytes = ch * UAC_BYTES_PER_SAMPLE;
+
+    atomic_fetch_add_explicit(&s_packets, 1U, memory_order_relaxed);
+    if (n_bytes % frame_bytes) {            // 封包不完整會造成聲道錯位，整包丟棄
+        atomic_fetch_add_explicit(&s_bad, 1U, memory_order_relaxed);
+        tud_audio_clear_ep_out_ff();
+        return true;
+    }
+    const uint16_t chunk = (uint16_t)(sizeof(buf) / frame_bytes * frame_bytes);
+    uint32_t got;
+    while ((got = tud_audio_read(buf, chunk)) >= frame_bytes) {
+        const uint32_t n = got / frame_bytes;
+        const int32_t *src = buf;
+        for (uint32_t i = 0; i < n; i++) {
+            frames[i][AUDIO_CH_BL] = frames[i][AUDIO_CH_BR] = 0;
+            for (uint32_t c = 0; c < ch; c++) {
+                frames[i][map[layout][c]] = *src++;
+            }
+        }
+        ring_write(s_ring, &frames[0][0], n);
+    }
+    return true;
+}
+
+// =============================================================================
+void tud_mount_cb(void)
+{
+    ESP_LOGI(TAG, "mounted (%s)", tud_speed_get() == TUSB_SPEED_HIGH ? "High-Speed" : "Full-Speed: audio disabled");
+}
+
+void tud_umount_cb(void)
+{
+    atomic_store(&s_streaming, false);
+    ESP_LOGI(TAG, "unmounted");
+}
+
+void tud_suspend_cb(bool remote_wakeup_en)
+{
+    (void)remote_wakeup_en;
+    atomic_store(&s_streaming, false);
+}
+
+static void usb_task(void *arg)
+{
+    (void)arg;
+    const usb_phy_config_t phy = {
+        .controller = USB_PHY_CTRL_OTG,
+        .target     = USB_PHY_TARGET_UTMI,
+        .otg_mode   = USB_OTG_MODE_DEVICE,
+        .otg_speed  = USB_PHY_SPEED_HIGH,
+    };
+    static usb_phy_handle_t handle;
+    ESP_ERROR_CHECK(usb_new_phy(&phy, &handle));
+
+    const tusb_rhport_init_t init = { .role = TUSB_ROLE_DEVICE, .speed = TUSB_SPEED_HIGH };
+    if (!tusb_init(1, &init)) {             // 中斷配置在本任務所在核心 (Core 0)
+        ESP_LOGE(TAG, "TinyUSB init failed");
+        vTaskDelete(NULL);
+    }
+    ESP_LOGI(TAG, "UAC2 %s ready on the High-Speed port", hrtf_layout_name(usb_audio_layout()));
+    for (;;) {
+        tud_task();
+    }
+}
+
+void usb_audio_poll_layout(uint8_t want)
+{
+    static int64_t t_connect;
+    if (atomic_load(&s_switching)) {
+        if (esp_timer_get_time() >= t_connect) {
+            atomic_store(&s_layout, want);
+            usb_descriptors_set_layout(want == HRTF_LAYOUT_71);
+            tud_connect();
+            atomic_store(&s_switching, false);
+            ESP_LOGI(TAG, "reconnected as %s", hrtf_layout_name(want));
+        }
+    } else if (want != atomic_load(&s_layout)) {
+        tud_disconnect();
+        atomic_store(&s_streaming, false);
+        atomic_store(&s_switching, true);
+        t_connect = esp_timer_get_time() + RECONNECT_US;
+    }
+}
+
+uint8_t usb_audio_layout(void) { return atomic_load(&s_layout); }
+
+void usb_audio_start(ring_t *ring, uint8_t layout)
+{
+    s_ring = ring;
+    atomic_store(&s_layout, layout);
+    usb_descriptors_set_layout(layout == HRTF_LAYOUT_71);
+    apply_volume();
+    xTaskCreatePinnedToCore(usb_task, "usb", USB_TASK_STACK_SIZE, NULL, USB_TASK_PRIORITY, NULL, USB_TASK_CORE);
+}
+
+uint32_t usb_audio_rate(void)      { return atomic_load(&s_rate); }
+bool     usb_audio_streaming(void) { return atomic_load(&s_streaming); }
+
+void usb_audio_get_status(usb_audio_status_t *s)
+{
+    s->switching   = atomic_load(&s_switching);
+    s->layout      = atomic_load(&s_layout);
+    s->mounted     = !s->switching && tud_mounted();
+    s->high_speed  = s->mounted && tud_speed_get() == TUSB_SPEED_HIGH;
+    s->streaming   = atomic_load(&s_streaming);
+    s->rate        = atomic_load(&s_rate);
+    s->volume_db   = (float)s_vol_256 / 256.0f;
+    s->mute        = s_mute;
+    s->packets     = atomic_load(&s_packets);
+    s->bad_packets = atomic_load(&s_bad);
+}

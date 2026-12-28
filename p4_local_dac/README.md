@@ -1,0 +1,149 @@
+# ESP32-P4 5.1 / 7.1 HRTF DAC
+
+電腦以 USB 送出 5.1 或 7.1 聲道，ESP32-P4 即時運算成雙耳立體聲，由 GY-PCM5102 輸出到耳機或擴大機，4.3 吋觸控螢幕顯示電平與調整設定。
+
+- 開發板：Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3（晶片 v3.x、480×800 觸控螢幕）
+- DAC：GY-PCM5102（PCM5102A）
+
+## 接線
+
+![P4 硬體配線圖](hardware/wiring_diagram.svg)
+
+DAC 的六個孔需先焊上排針或直接焊線。請在斷電狀態接線。
+
+| GY-PCM5102 | 開發板 40-pin 排針 | 說明 |
+|---|---|---|
+| VIN | 5V（pin 1 或 3） | 模組自帶穩壓 |
+| GND | GND（pin 10） | |
+| BCK | GPIO2（pin 8） | 位元時脈 |
+| LCK（背面標 RCK） | GPIO3（pin 12） | 左右聲道時脈 |
+| DIN | GPIO4（pin 14） | 音訊資料 |
+| SCK | GND | 沒接地會沒聲音或有雜音 |
+
+pin 8、10、12、14 在同一排連續排列。接 VIN 前先用電表確認是 5V，旁邊就是 3V3。
+
+### DAC 背面焊點（必做）
+
+背面四組焊點 H1L～H4L 出廠未焊，每組三個點，中間是訊號。照片方向：SCK／BCK／DIN 那一排朝上時，每組的 H 在上、L 在下。
+
+| 編號 | 功能 | 焊接方式 |
+|---|---|---|
+| 1 | FLT 濾波器 | 中間 + **L** |
+| 2 | DEMP 去加重 | 中間 + **L** |
+| 3 | XSMT 靜音控制 | 中間 + **H**（焊錯或沒焊會完全沒聲音） |
+| 4 | FMT 格式 | 中間 + **L** |
+
+另外把正面 SCK 旁的兩個焊點短路，或照上表把 SCK 接到 GND，兩者擇一。
+
+焊完用電表檢查：1、2、4 的中間點與 GND 導通，3 的中間點與 3.3V 導通，且 3.3V 與 GND 沒有短路。
+
+## 外殼（3D 列印）
+
+![外殼預覽](hardware/enclosure/enclosure_preview.png)
+
+- [`p4_local_dac_enclosure_bambu.3mf`](hardware/enclosure/p4_local_dac_enclosure_bambu.3mf)：拖進 Bambu Studio 即可切片。機身、桌面支架、4 個墊柱、1 個音效板壓片，PETG 約 149 g，不用支撐
+- [`p4_local_dac_enclosure.step`](hardware/enclosure/p4_local_dac_enclosure.step)：供 Fusion 360、FreeCAD 等 CAD 軟體修改
+- 另需：M2.5×12 沉頭螺絲 4 支、M2.5×8 沉頭螺絲 1 支、10×3 mm 橡膠腳墊 4 個。DAC 到排針的線留約 14 cm
+
+**尚未試印，部分尺寸是從照片推估。** 列印前先量：
+
+| 量什麼 | 目前採用 |
+|---|---|
+| 玻璃正面到金屬固定柱頂端 | 11.5 mm（差超過 0.3 mm 要改墊柱） |
+| 玻璃正面到電路板背面 | 7.45 mm（決定 USB 與按鍵開口位置） |
+| 固定柱螺紋 | M2.5，深約 4 mm |
+| DAC 板長寬 | 31 × 16.7 mm |
+| DAC 耳機孔中心到最近的板子短邊 | 5.2 mm |
+| DAC 耳機座高度／凸出板邊 | 5 mm／1.8 mm |
+
+DAC 背面只有 5 mm 空間，不能有朝後的排針。
+
+## USB 埠
+
+- **USB TO UART**：燒錄與看訊息
+- **USB**：音效卡（USB 2.0 High-Speed）。電腦會看到「ESP32-P4 5.1 HRTF」或「ESP32-P4 7.1 HRTF」，請在系統設定成對應的聲道數、24-bit、48 kHz 或 44.1 kHz
+  - macOS：「音訊 MIDI 設定」→ 選此裝置 → 設定喇叭 → 5.1 或 7.1
+  - Windows：「聲音」→ 設定 → 5.1 環繞 或 7.1 環繞
+
+## 編譯與燒錄
+
+```bash
+./build.sh flash      # 編譯並燒錄
+./build.sh monitor    # 序列埠訊息與指令，按 h 看說明
+./build.sh restore    # 還原 Waveshare 原廠韌體 (需 factory_backup/)
+```
+
+需要 ESP-IDF 6.0.1 以上。已執行過 ESP-IDF 的 `export.sh` 時使用該環境，否則使用 PlatformIO 內附的版本。也可以在專案根目錄用 `./build.sh p4 flash`。
+
+## 模式
+
+主頁三選一：
+
+| 模式 | 說明 |
+|---|---|
+| 5.1（預設） | 環繞聲道在 ±110° |
+| 7.1 | 側環繞 ±90°、後環繞 ±135°。片源是 7.1 才有差別，播 5.1 內容時會有兩個聲道沒聲音 |
+| BYPASS | 不做 HRTF，直接降混成立體聲，供 A/B 比較。沿用目前的聲道格式，不會重新連線 |
+
+5.1 與 7.1 互換時，USB 會斷線約 1 秒再以新的裝置連上（PID 0x4052／0x4053），電腦端的喇叭設定要各做一次。
+
+## 聲音設定
+
+PROFILE 七選一：
+
+| Profile | 特性 |
+|---|---|
+| Natural（預設） | 方向感與音色平衡 |
+| Music | 音色最平坦 |
+| Measured | 完整保留 KEMAR 實測頻譜，方向線索最強、染色也最多 |
+| Large Ear | KEMAR 大耳廓 |
+| HD Std | S3 版的 KEMAR Ultra-HD Std（224 taps） |
+| HD Large | S3 版的 KEMAR Ultra-HD Large（224 taps，大耳廓） |
+| Spherical | S3 版的 Spherical Hi-Fi Ultra（224 taps，球形頭模型） |
+
+後三種的直達音濾波器與 S3 韌體的係數相同（含 S3 執行期的低頻補償），7.1 需要的角度以同一套公式產生；房間、殘響、限幅等處理用 P4 版，因此整體聲音不會與 S3 完全一樣。S3 的 128-tap 模型（DF+、DF Raw）沒有收錄。
+
+Tune 頁可選房間（Off、Studio（預設）、Cinema、Hall），並調整殘響量、頭圍、寬度、中置、環繞、重低音、低音與高音。頭圍請用皮尺量眉上一圈的長度，會影響左右定位的準確度。
+
+## 演算法
+
+```
+USB 24-bit ─ 直達音 + 早期反射：10 條 (5.1) 或 14 條 (7.1) 1536-tap BRIR (頻域分割卷積, 區塊 128)
+           ├ 晚期殘響：16 線 FDN，雙耳相干度依 KEMAR 擴散場
+           └ LFE：LR4 120 Hz
+           → 音調 / 音量 → 前視限幅 → 漂移補償 (48-tap sinc) → 32-bit I2S
+```
+
+與 S3 版（預設模式）比較：
+
+| 項目 | S3 | P4 |
+|---|---|---|
+| HRTF 濾波長度 | 128～224 taps | 1536 taps（含早期反射） |
+| 早期反射 | 從混音後的左右耳訊號抽頭，沒有方向 | 每道反射以自己的入射方向套用實測 HRTF |
+| 染色（1/3 八度標準差，Studio） | 2.83 dB（模式 0）／0.94 dB（模式 2） | 2.04 dB（Natural）／1.80 dB（Music） |
+| 主聲道 60 Hz 增益（FL 到左耳，Studio） | -6.9 dB（模式 0） | +1.1 dB（Natural） |
+| 輸入／輸出 | 16-bit／16-bit | 24-bit／32-bit slot |
+| 重取樣 | 4 點 Hermite | 48-tap sinc，最差 SNR 107 dB |
+| 過載處理 | tanh 軟削波 | 前視限幅，輸出不超過 -0.5 dBFS |
+
+S3 模式 2 是沒有耳廓特徵的球形頭模型，所以染色最低，但前後與高低的定位線索也最少。
+
+實機負載（Core 1，400 MHz，48 kHz，1536 taps）：5.1 約 59%，7.1 約 68%。切換設定的瞬間，單一區塊最高約 122%，由 10.7 ms 的 I2S 緩衝吸收；連續切換模式、Profile 與房間的測試中沒有斷音。畫面底部的 dropouts 會累計 USB 與 I2S 兩端的斷音次數。
+
+## 測試
+
+```bash
+cc -O2 -std=gnu11 -Imain test_host/test_p4_dsp.c main/{fft_conv,late_reverb,resampler,brir_data,hrtf_engine}.c -lm -o /tmp/test_p4 && /tmp/test_p4 main/brir_data.bin
+```
+
+`test_host/render_wav.c` 可離線渲染 5.1 或 7.1 音檔，`test_host/render_ui.c` 可在電腦上渲染儀表板畫面。
+
+重新產生 BRIR：`python3 tools/generate_brir_p4.py --kemar-dir <KEMAR full 資料夾> --out p4_local_dac/main/brir_data.bin`（在專案根目錄執行）。
+
+## 已知事項
+
+- 尚未在實機確認：電腦端的 USB 5.1／7.1 播放與切換、44.1 kHz、DAC 的實際聲音。韌體開機、運算負載、模式與 Profile 切換已在開發板上測過。
+- `CONFIG_SPIRAM_XIP_FROM_PSRAM` 必須關閉：開啟時約 20% 的開機會當機一次再自動重啟（IDF 6.1.1、晶片 v3.2），原因在 IDF 啟動流程，尚未查明。
+- 調整後的設定在停止播放 3 秒後儲存；持續播放時最久延後 30 秒。
+
+HRTF 資料來源：MIT Media Lab KEMAR（Bill Gardner、Keith Martin，1994），<https://sound.media.mit.edu/resources/KEMAR.html>

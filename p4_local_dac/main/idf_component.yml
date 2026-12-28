@@ -1,0 +1,10 @@
+## ESP-IDF Component Manager 依賴設定
+dependencies:
+  idf:
+    version: ">=6.0.1"
+  # 板子支援：4.3" 480x800 MIPI-DSI (ST7701) + GT911 觸控 + LVGL
+  waveshare/esp32_p4_wifi6_touch_lcd_4_3:
+    version: "^1.0.2"
+  # USB 2.0 High-Speed UAC2 + CDC (與 std_local_dac 相同版本)
+  espressif/tinyusb:
+    version: "^0.19.0~3"

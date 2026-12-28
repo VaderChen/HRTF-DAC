@@ -1,0 +1,305 @@
+// P4 版 DSP 主機端測試。於 p4_local_dac 目錄執行：
+//   cc -O2 -std=gnu11 -Imain test_host/test_p4_dsp.c main/{fft_conv,late_reverb,resampler,brir_data,hrtf_engine}.c -lm -o /tmp/test_p4 && /tmp/test_p4 main/brir_data.bin
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "brir_data.h"
+#include "dsp_port.h"
+#include "fft_conv.h"
+#include "hrtf_engine.h"
+#include "late_reverb.h"
+#include "resampler.h"
+
+#define B DSP_BLOCK_FRAMES
+static int s_fail;
+#define CHECK(cond, ...) do { int ok_ = (cond); printf("  [%s] ", ok_ ? "PASS" : "FAIL"); printf(__VA_ARGS__); printf("\n"); if (!ok_) s_fail++; } while (0)
+
+static float rnd(void) { return (float)rand() / (float)RAND_MAX * 2.0f - 1.0f; }
+static int32_t to_i32(double x) { x *= 2147483647.0; return (int32_t)(x > 2147483647.0 ? 2147483647.0 : (x < -2147483648.0 ? -2147483648.0 : x)); }
+
+static uint8_t *load(const char *path, size_t *len)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) { perror(path); exit(2); }
+    fseek(f, 0, SEEK_END); *len = (size_t)ftell(f); rewind(f);
+    uint8_t *p = malloc(*len);
+    if (fread(p, 1, *len, f) != *len) exit(2);
+    fclose(f);
+    return p;
+}
+
+// 單頻最小平方擬合後的殘差比 (dB)
+static double sine_snr(const float *x, int n, double w)
+{
+    double sc = 0, ss = 0, cc = 0, xs = 0, xc = 0;
+    for (int i = 0; i < n; i++) { double s = sin(w * i), c = cos(w * i); ss += s * s; cc += c * c; sc += s * c; xs += x[i] * s; xc += x[i] * c; }
+    double det = ss * cc - sc * sc, a = (xs * cc - xc * sc) / det, b = (xc * ss - xs * sc) / det, sig = 0, err = 0;
+    for (int i = 0; i < n; i++) { double y = a * sin(w * i) + b * cos(w * i), e = x[i] - y; sig += y * y; err += e * e; }
+    return 10 * log10(sig / (err + 1e-30));
+}
+
+static void test_conv(void)
+{
+    printf("1. FFT 與分割卷積\n");
+    fc_init();
+    fc_cpx_t x[256], ref[256];
+    for (int i = 0; i < 256; i++) { x[i].re = rnd(); x[i].im = rnd(); }
+    double err = 0;
+    for (int k = 0; k < 256; k++) {
+        double re = 0, im = 0;
+        for (int n = 0; n < 256; n++) { double a = -2 * M_PI * k * n / 256; re += x[n].re * cos(a) - x[n].im * sin(a); im += x[n].re * sin(a) + x[n].im * cos(a); }
+        ref[k].re = (float)re; ref[k].im = (float)im;
+    }
+    fc_fft256(x);
+    for (int k = 0; k < 256; k++) err = fmax(err, hypot(x[k].re - ref[k].re, x[k].im - ref[k].im));
+    CHECK(err < 1e-4, "FFT-256 對 DFT 最大誤差 %.2e", err);
+
+    enum { BL = 40 };
+    static float h[FC_SRC][2][HRTF_IR_TAPS], in[FC_SRC][BL * B], ol[BL * B], or_[BL * B];
+    fc_bank_t *bank = calloc(1, sizeof(*bank));
+    fc_view_t view[FC_SRC];
+    fc_set_sources(FC_SRC);
+    for (uint32_t c = 0; c < FC_SRC; c++) view[c] = (fc_view_t){ bank->h[c], FC_PARTS };
+    for (uint32_t c = 0; c < FC_SRC; c++) {
+        for (int e = 0; e < 2; e++) { for (uint32_t i = 0; i < HRTF_IR_TAPS; i++) h[c][e][i] = rnd() * 0.05f; fc_bank_set(bank, c, e, h[c][e]); }
+        for (int i = 0; i < BL * (int)B; i++) in[c][i] = rnd();
+    }
+    for (int b = 0; b < BL; b++) {
+        float blk[FC_SRC][B];
+        for (uint32_t c = 0; c < FC_SRC; c++) memcpy(blk[c], &in[c][b * B], sizeof(blk[c]));
+        fc_process(view, NULL, 0, FC_PARTS, (const float (*)[B])blk, &ol[b * B], &or_[b * B]);
+    }
+    double e2 = 0, s2 = 0;
+    for (int n = 0; n < BL * (int)B; n += 7) {
+        double l = 0, r = 0;
+        for (uint32_t c = 0; c < FC_SRC; c++) for (int k = 0; k < (int)HRTF_IR_TAPS && k <= n; k++) { l += (double)h[c][0][k] * in[c][n - k]; r += (double)h[c][1][k] * in[c][n - k]; }
+        e2 += (l - ol[n]) * (l - ol[n]) + (r - or_[n]) * (r - or_[n]); s2 += l * l + r * r;
+    }
+    double snr = 10 * log10(s2 / e2);
+    CHECK(snr > 110, "14 x 1536-tap 分割卷積對時域直接卷積 SNR %.1f dB", snr);
+}
+
+static void test_reverb(void)
+{
+    printf("2. 晚期殘響 FDN\n");
+    const uint32_t fs = 48000;
+    const float rt = 0.6f, rho = 20.0f;
+    late_reverb_init();
+    late_reverb_config(fs, rt, rho, 1.0f);
+    static float z[4][B], l[48000 + B], r[48000 + B];
+    memset(z, 0, sizeof(z));
+    for (int b = 0; b < 400; b++) { float a[B] = {0}, c[B] = {0}; late_reverb_process((const float (*)[B])z, a, c); }   // 增益就位
+    memset(l, 0, sizeof(l)); memset(r, 0, sizeof(r));
+    for (uint32_t n = 0; n < 48000; n += B) { z[0][0] = (n == 0) ? 1.0f : 0.0f; late_reverb_process((const float (*)[B])z, &l[n], &r[n]); }
+    // 能量衰減曲線：以 60-400 ms 的斜率推算 RT60
+    double e[10] = {0};
+    for (int k = 0; k < 8; k++) for (int i = 0; i < 2400; i++) { int n = 2880 + k * 2400 + i; e[k] += l[n] * l[n] + r[n] * r[n]; }
+    double t60 = -60.0 * 0.35 / (10 * log10(e[7] / e[0]));
+    CHECK(t60 > 0.3 * rt && t60 < 1.1 * rt, "寬頻 RT60 %.2f s (低頻設定 %.2f s，高頻設計值較短)", t60, rt);
+    double d = e[0] / 2 / 2400 * fs, want = rho * pow(10, -6 * (0.060 + 0.025) / rt);
+    CHECK(fabs(10 * log10(d / want)) < 6, "60-110 ms 能量密度 %.2f /s，目標 %.2f /s (%.1f dB)", d, want, 10 * log10(d / want));
+    double pk = 0; for (int n = 40000; n < 48000; n++) pk = fmax(pk, fabs(l[n]));
+    CHECK(pk < 1e-3, "1 秒後殘留 %.1e，無發散", pk);
+
+    // 以白噪音量測雙耳相干度
+    late_reverb_reset();
+    // 目標為 generate_brir_p4.py 由 KEMAR 710 方向計算的擴散場雙耳相干度
+    const double fr[4] = {200, 400, 1000, 4000}, th[4] = {0.91, 0.60, 0.00, 0.00};
+    double cr[4] = {0}, pl[4] = {0}, pr[4] = {0};
+    enum { W = 4096 }; static float wl[W], wr[W]; int fill = 0;
+    double el = 0, er = 0;
+    for (int b = 0; b < 9000; b++) {
+        for (int c = 0; c < 4; c++) for (uint32_t n = 0; n < B; n++) z[c][n] = rnd();
+        float a[B] = {0}, c2[B] = {0};
+        late_reverb_process((const float (*)[B])z, a, c2);
+        for (uint32_t n = 0; n < B; n++) { el += a[n] * a[n]; er += c2[n] * c2[n]; }
+        memcpy(&wl[fill], a, sizeof(a)); memcpy(&wr[fill], c2, sizeof(a)); fill += B;
+        if (fill == W) {
+            fill = 0;
+            for (int k = 0; k < 4; k++) for (int m = 0; m < 9; m++) {          // 1/3 八度內取 9 個頻點
+                double w = 2 * M_PI * round(fr[k] * pow(2, (m - 4) / 24.0) * W / fs) / W, lr = 0, li = 0, rr = 0, ri = 0;
+                for (int n = 0; n < W; n++) { double win = 0.5 - 0.5 * cos(2 * M_PI * n / W), c = cos(w * n) * win, s = sin(w * n) * win; lr += wl[n] * c; li -= wl[n] * s; rr += wr[n] * c; ri -= wr[n] * s; }
+                cr[k] += lr * rr + li * ri; pl[k] += lr * lr + li * li; pr[k] += rr * rr + ri * ri;
+            }
+        }
+    }
+    int ok = 1; printf("     雙耳相干度 ");
+    for (int k = 0; k < 4; k++) { double g = cr[k] / sqrt(pl[k] * pr[k]); printf("%.0fHz=%.2f(KEMAR %.2f) ", fr[k], g, th[k]); if (fabs(g - th[k]) > 0.12) ok = 0; }
+    printf("\n"); CHECK(ok, "相干度符合擴散場目標 (容許 ±0.12)");
+    double nb = 0; for (int k = 0; k < 4; k++) nb = fmax(nb, fabs(10 * log10(pl[k] / pr[k])));
+    CHECK(fabs(10 * log10(el / er)) < 0.3, "左右耳全頻段能量差 %.2f dB (1/3 八度最大 %.2f dB)", 10 * log10(el / er), nb);
+}
+
+static void test_resampler(void)
+{
+    printf("3. 分數重取樣與漂移控制\n");
+    rs_init();
+    const double hz[4] = {1000, 6000, 10000, 16000};
+    double worst = 1e9;
+    for (int k = 0; k < 4; k++) {
+        static resampler_t rs; rs_reset(&rs, 384); rs.corr = 0.000237f;
+        static float out[80000]; int n = 0, t = 0;
+        for (int b = 0; b < 300; b++) {
+            float l[B], o[RS_MAX_OUT_FRAMES * 2];
+            for (uint32_t i = 0; i < B; i++, t++) l[i] = (float)(0.5 * sin(2 * M_PI * hz[k] / 48000 * t));
+            uint32_t m = rs_process(&rs, l, l, o);
+            for (uint32_t i = 0; i < m; i++) out[n++] = o[2 * i];
+        }
+        double snr = sine_snr(out + 4000, 20000, 2 * M_PI * hz[k] / 48000 * (1.0 + (double)rs.corr));
+        printf("     %5.0f Hz SNR %.1f dB\n", hz[k], snr);
+        worst = fmin(worst, snr);
+    }
+    CHECK(worst > 95, "最差 SNR %.1f dB", worst);
+
+    const double ppm[4] = {-800, -60, 120, 800};
+    for (int k = 0; k < 4; k++) {
+        static resampler_t rs; rs_reset(&rs, RING_BUF_PREFILL_FRAMES);
+        double ring = RING_BUF_PREFILL_FRAMES, lo = 1e9, hi = 0, acc = 0;
+        float z[B] = {0}, o[RS_MAX_OUT_FRAMES * 2];
+        for (int b = 0; b < 375 * 240; b++) {
+            rs_update(&rs, (uint32_t)ring);
+            uint32_t m = rs_process(&rs, z, z, o);
+            ring -= B;
+            acc += m * (1.0 + ppm[k] * 1e-6);                    // 主機在 DAC 播放 m 幀期間送入的幀數
+            double in = floor(acc / 6) * 6; acc -= in; ring += in;
+            if (b > 375 * 3) { lo = fmin(lo, ring); hi = fmax(hi, ring); }
+        }
+        CHECK(lo > B && hi < RING_BUF_CAPACITY_FRAMES - 64 && fabs(rs.corr * 1e6 - ppm[k]) < 20,
+              "時脈差 %+.0f ppm：補償 %+.0f ppm，水位 %.0f ~ %.0f", ppm[k], rs.corr * 1e6, lo, hi);
+    }
+}
+
+static int32_t s_in[B][AUDIO_IN_CHANNELS];
+static float s_l[B], s_r[B];
+static void run_silence(int blocks) { memset(s_in, 0, sizeof(s_in)); for (int i = 0; i < blocks; i++) hrtf_engine_process(s_in, s_l, s_r); }
+static void settle(void) { for (int i = 0; i < 24; i++) { hrtf_engine_service(); run_silence(1); } run_silence(600); }
+
+static void engine_ir(int ch, float *l, float *r, int blocks)
+{
+    for (int b = 0; b < blocks; b++) {
+        memset(s_in, 0, sizeof(s_in));
+        if (b == 0) s_in[0][ch] = to_i32(0.5);
+        hrtf_engine_process(s_in, &l[b * B], &r[b * B]);
+    }
+    for (int i = 0; i < blocks * (int)B; i++) { l[i] *= 4.0f; r[i] *= 4.0f; }       // 補回 0.5 輸入與 -6 dB headroom
+}
+
+static void test_engine(const uint8_t *blob, size_t len, const char *dump)
+{
+    printf("4. HRTF 引擎\n");
+    CHECK(hrtf_engine_init(blob, len, 48000), "BRIR 資料載入與初始化");
+    hrtf_params_t p; hrtf_params_default(&p);
+
+    // 無房間：左右鏡像對稱與 ITD
+    p.room = HRTF_ROOM_OFF; hrtf_engine_set_params(&p); settle();
+    static float a[2][32 * B], b[2][32 * B];
+    engine_ir(AUDIO_CH_FL, a[0], a[1], 32); run_silence(60); engine_ir(AUDIO_CH_FR, b[0], b[1], 32);
+    double d = 0; for (int i = 0; i < 32 * (int)B; i++) d = fmax(d, fmax(fabs(a[0][i] - b[1][i]), fabs(a[1][i] - b[0][i])));
+    CHECK(d < 1e-4, "FL / FR 左右鏡像最大差異 %.1e", d);
+    hrtf_meters_t m; hrtf_engine_read_meters(&m);
+    CHECK(m.active_taps == 512, "無房間時自動縮短為 %u taps", (unsigned)m.active_taps);
+
+    // 7.1：側環繞、後環繞鏡像對稱，且能切回 5.1
+    p.layout = HRTF_LAYOUT_71; hrtf_engine_set_params(&p); settle();
+    static const int pair[3][2] = { { AUDIO_CH_FL, AUDIO_CH_FR }, { AUDIO_CH_SL, AUDIO_CH_SR }, { AUDIO_CH_BL, AUDIO_CH_BR } };
+    double er71[3];
+    d = 0;
+    for (int k = 0; k < 3; k++) {
+        run_silence(60); engine_ir(pair[k][0], a[0], a[1], 32); run_silence(60); engine_ir(pair[k][1], b[0], b[1], 32);
+        er71[k] = 0;
+        for (int i = 0; i < 32 * (int)B; i++) { d = fmax(d, fmax(fabs(a[0][i] - b[1][i]), fabs(a[1][i] - b[0][i]))); er71[k] += a[0][i] * a[0][i] + a[1][i] * a[1][i]; }
+    }
+    CHECK(d < 1e-4, "7.1 前 / 側 / 後三對聲道左右鏡像最大差異 %.1e", d);
+    CHECK(er71[1] > 0.3 && er71[1] < 3 && er71[2] > 0.3 && er71[2] < 3, "7.1 各對聲道能量：前 %.2f、側 %.2f、後 %.2f", er71[0], er71[1], er71[2]);
+    p.layout = HRTF_LAYOUT_51; hrtf_engine_set_params(&p); settle();
+    engine_ir(AUDIO_CH_SL, a[0], a[1], 32);
+    double e51 = 0; for (int i = 0; i < 32 * (int)B; i++) e51 += a[0][i] * a[0][i] + a[1][i] * a[1][i];
+    CHECK(fabs(e51 - er71[1]) > 1e-4 && e51 > 0.3, "切回 5.1 後 SL 改用 110 度濾波 (能量 %.2f)", e51);
+
+    // 七種濾波器：左右對稱、響度一致 (7.1，含房間)
+    p.layout = HRTF_LAYOUT_71;
+    double sym = 0, emin = 1e9, emax = 0;
+    for (int f = 0; f < HRTF_PROFILE_COUNT; f++) {
+        p.profile = (uint8_t)f; p.room = HRTF_ROOM_OFF; hrtf_engine_set_params(&p); settle();
+        double e = 0;
+        for (int k = 0; k < 3; k++) {
+            run_silence(60); engine_ir(pair[k][0], a[0], a[1], 32); run_silence(60); engine_ir(pair[k][1], b[0], b[1], 32);
+            for (int i = 0; i < 32 * (int)B; i++) {
+                sym = fmax(sym, fmax(fabs(a[0][i] - b[1][i]), fabs(a[1][i] - b[0][i])));
+                e += a[0][i] * a[0][i] + a[1][i] * a[1][i];
+            }
+        }
+        emin = fmin(emin, e); emax = fmax(emax, e);
+        printf("     %-9s 能量 %.2f\n", hrtf_profile_name((uint32_t)f), e / 3);
+    }
+    CHECK(sym < 1e-4, "七種濾波器左右鏡像最大差異 %.1e", sym);
+    CHECK(emax / emin < 4, "七種濾波器能量差 %.1f dB", 10 * log10(emax / emin));
+    hrtf_params_default(&p); hrtf_engine_set_params(&p); settle();
+
+    // 換組無爆音：1 kHz 正弦持續播放，逐一切換所有設定
+    double phase = 0, prev[2] = {0}, dmax = 0; int first = 1;
+    for (int blk = 0; blk < 4000; blk++) {
+        if (blk % 200 == 100) {
+            int s = blk / 200; p.layout = (s / 3) % 2; p.profile = s % HRTF_PROFILE_COUNT; p.room = (s / 2) % 4; p.head_cm = 52 + s % 11; p.bypass = (s % 5) == 4; p.width = 1.0f + 0.1f * (s % 3); p.volume_db = -(float)(s % 4) * 3;
+            hrtf_engine_set_params(&p);
+        }
+        hrtf_engine_service();
+        for (uint32_t n = 0; n < B; n++) { for (int c = 0; c < (int)AUDIO_IN_CHANNELS; c++) s_in[n][c] = to_i32(c == 3 ? 0 : 0.14 * sin(phase)); phase += 2 * M_PI * 1000 / 48000; }
+        hrtf_engine_process(s_in, s_l, s_r);
+        for (uint32_t n = 0; n < B; n++) { if (!first) dmax = fmax(dmax, fmax(fabs(s_l[n] - prev[0]), fabs(s_r[n] - prev[1]))); prev[0] = s_l[n]; prev[1] = s_r[n]; first = 0; }
+    }
+    // 最大合法斜率：七聲道 0.14 同相、每聲道雙耳增益 < 2.6、headroom 0.5
+    CHECK(dmax < 0.14 * 7 * 2.6 * 0.5 * 2 * M_PI * 1000 / 48000, "播放中切換 20 次設定，相鄰樣本最大跳動 %.4f", dmax);
+
+    // 限幅器：全部聲道滿刻度
+    hrtf_params_default(&p); p.layout = HRTF_LAYOUT_71; p.room = HRTF_ROOM_CINEMA; p.bass_db = 6; hrtf_engine_set_params(&p); settle(); hrtf_engine_read_meters(&m);
+    double pk = 0;
+    for (int blk = 0; blk < 800; blk++) {
+        for (uint32_t n = 0; n < B; n++) for (int c = 0; c < (int)AUDIO_IN_CHANNELS; c++) s_in[n][c] = to_i32((rand() & 1) ? 1.0 : -1.0);
+        hrtf_engine_process(s_in, s_l, s_r);
+        for (uint32_t n = 0; n < B; n++) pk = fmax(pk, fmax(fabs(s_l[n]), fabs(s_r[n])));
+    }
+    hrtf_engine_read_meters(&m);
+    CHECK(pk <= 0.9445 && m.limiter_db < -1, "八聲道滿刻度：輸出峰值 %.4f，限幅 %.1f dB", pk, m.limiter_db);
+
+    // 低電平解析度：-60 dBFS、997 Hz
+    hrtf_params_default(&p); hrtf_engine_set_params(&p); settle(); run_silence(1500);
+    static float x[160 * B]; phase = 0;
+    for (int blk = 0; blk < 160; blk++) {
+        for (uint32_t n = 0; n < B; n++) { memset(s_in[n], 0, sizeof(s_in[n])); s_in[n][0] = to_i32(0.001 * sin(phase)) & ~0xFF; phase += 2 * M_PI * 997 / 48000; }
+        hrtf_engine_process(s_in, &x[blk * B], s_r);
+    }
+    double snr = sine_snr(x + 100 * B, 60 * B, 2 * M_PI * 997 / 48000);
+    CHECK(snr > 70, "-60 dBFS 訊號 SNR %.1f dB (24-bit 輸入)", snr);
+
+    // 44.1 kHz 切換
+    hrtf_engine_set_rate(44100); settle();
+    engine_ir(AUDIO_CH_FC, a[0], a[1], 32);
+    double e = 0; for (int i = 0; i < 32 * (int)B; i++) e += a[0][i] * a[0][i];
+    CHECK(e > 0.2 && e < 4, "切換 44.1 kHz 後 FC 能量 %.2f", e);
+
+    if (dump) {        // 供 Python 分析：[profile][room][ch 0..5][ear][16384]
+        FILE *f = fopen(dump, "wb");
+        hrtf_engine_set_rate(48000);
+        static float l[16384], r[16384];
+        for (int pr = 0; pr < 4; pr++) for (int rm = 0; rm < 4; rm++) {
+            hrtf_params_default(&p); p.profile = pr; p.room = rm; hrtf_engine_set_params(&p); settle();
+            for (int c = 0; c < 6; c++) { run_silence(700); engine_ir(c, l, r, 128); fwrite(l, 4, 16384, f); fwrite(r, 4, 16384, f); }
+        }
+        fclose(f);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    size_t len; uint8_t *blob = load(argc > 1 ? argv[1] : "main/brir_data.bin", &len);
+    srand(1);
+    test_conv();
+    test_reverb();
+    test_resampler();
+    test_engine(blob, len, argc > 2 ? argv[2] : NULL);
+    printf(s_fail ? "\n%d 項失敗\n" : "\n全部通過\n", s_fail);
+    return s_fail != 0;
+}

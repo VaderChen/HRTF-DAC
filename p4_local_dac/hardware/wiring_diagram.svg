@@ -1,0 +1,163 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 620" width="980" height="620" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+  <style>
+    .title { fill: #f8fafc; font-size: 18px; font-weight: bold; }
+    .subtitle { fill: #94a3b8; font-size: 12px; }
+    .pcb-title { fill: #f8fafc; font-size: 14px; font-weight: bold; }
+    .pin-lbl { fill: #e2e8f0; font-size: 12px; }
+    .pin-sub { fill: #94a3b8; font-size: 10px; }
+    .hdr { font-size: 10px; font-weight: bold; }
+    .warn { fill: #fde047; font-size: 10px; font-weight: bold; }
+    .note { fill: #cbd5e1; font-size: 11px; }
+    .wire { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+  </style>
+  <rect width="980" height="620" fill="#0f172a"/>
+<text x="28" y="34" class="title">p4_local_dac 硬體配線圖 — ESP32-P4-WIFI6-Touch-LCD-4.3 + GY-PCM5102 DAC</text>
+<text x="28" y="54" class="subtitle">I2S: 44.1 / 48 kHz, 32-bit slot (BCK=GPIO2, LCK=GPIO3, DIN=GPIO4) | USB 2.0 High-Speed 5.1 / 7.1 24-bit | 3.3V Logic</text>
+
+  <!-- 1. 開發板 -->
+<rect x="40" y="85" width="300" height="450" rx="12" fill="#0c4a6e" stroke="#38bdf8" stroke-width="2.5"/>
+<rect x="58" y="73" width="124" height="24" rx="5" fill="#94a3b8" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="120.0" y="89" class="" text-anchor="middle" fill="#0f172a" font-size="11" font-weight="bold">USB TO UART</text>
+<rect x="198" y="73" width="124" height="24" rx="5" fill="#94a3b8" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="260.0" y="89" class="" text-anchor="middle" fill="#0f172a" font-size="11" font-weight="bold">USB (音效卡)</text>
+<text x="120" y="112" class="pin-sub" text-anchor="middle">燒錄 / 看訊息</text>
+<text x="260" y="112" class="pin-sub" text-anchor="middle">接電腦播放聲音</text>
+<text x="190" y="138" class="pcb-title" text-anchor="middle">Waveshare ESP32-P4</text>
+<text x="190" y="154" class="pin-sub" text-anchor="middle">(WIFI6-Touch-LCD-4.3, 400MHz Dual-Core)</text>
+<rect x="62" y="170" width="112" height="150" rx="6" fill="#020617" stroke="#38bdf8" stroke-width="1.5"/>
+<text x="70" y="184" class="" fill="#e0f2fe" font-size="9" font-weight="bold">HRTF DAC</text>
+<rect x="70" y="202" width="8" height="40" rx="2" fill="#35c2b0"/>
+<rect x="82" y="204" width="8" height="38" rx="2" fill="#35c2b0"/>
+<rect x="94" y="196" width="8" height="46" rx="2" fill="#35c2b0"/>
+<rect x="106" y="192" width="8" height="50" rx="2" fill="#f97316"/>
+<rect x="118" y="218" width="8" height="24" rx="2" fill="#35c2b0"/>
+<rect x="130" y="222" width="8" height="20" rx="2" fill="#35c2b0"/>
+<rect x="142" y="215" width="8" height="27" rx="2" fill="#35c2b0"/>
+<rect x="154" y="217" width="8" height="25" rx="2" fill="#35c2b0"/>
+<rect x="68" y="250" width="100" height="18" rx="4" fill="#2c3542" stroke="none" stroke-width="0"/>
+<rect x="70" y="252" width="30" height="14" rx="3" fill="#35c2b0" stroke="none" stroke-width="0"/>
+<text x="85" y="262" class="" text-anchor="middle" fill="#07211e" font-size="8" font-weight="bold">5.1</text>
+<text x="115" y="262" class="" text-anchor="middle" fill="#e8ecf1" font-size="8" font-weight="bold">7.1</text>
+<text x="147" y="262" class="" text-anchor="middle" fill="#e8ecf1" font-size="8" font-weight="bold">BYPASS</text>
+<text x="118" y="288" class="pin-sub" text-anchor="middle">4.3&quot; 觸控螢幕</text>
+<text x="118" y="304" class="pin-sub" text-anchor="middle">(板載，不用接線)</text>
+<rect x="192" y="170" width="128" height="96" rx="6" fill="#1e293b" stroke="#64748b" stroke-width="1.5"/>
+<text x="256" y="200" class="" text-anchor="middle" fill="#cbd5e1" font-size="12" font-weight="bold">ESP32-P4</text>
+<text x="256" y="220" class="pin-sub" text-anchor="middle">Core0: USB+螢幕</text>
+<text x="256" y="236" class="pin-sub" text-anchor="middle">Core1: HRTF+I2S</text>
+<text x="312" y="376" class="pin-lbl" text-anchor="end">5V (pin 1)</text>
+<text x="312" y="406" class="pin-lbl" text-anchor="end">GND (pin 10)</text>
+<text x="312" y="450" class="pin-lbl" text-anchor="end">GPIO2 / BCK (pin 8)</text>
+<text x="312" y="480" class="pin-lbl" text-anchor="end">GPIO3 / LCK (pin 12)</text>
+<text x="312" y="510" class="pin-lbl" text-anchor="end">GPIO4 / DIN (pin 14)</text>
+
+  <!-- 2. 40-pin 排針 (板子背面視角，左側省略) -->
+<rect x="560" y="85" width="380" height="190" rx="10" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/>
+<text x="750" y="109" class="pcb-title" text-anchor="middle">40-pin 排針位置（板子背面，右端起）</text>
+<rect x="592" y="146" width="336" height="64" rx="5" fill="#020617" stroke="#475569" stroke-width="1.5"/>
+<rect x="601" y="152" width="22" height="22" rx="3" fill="#1e293b" stroke="#64748b" stroke-width="1.2"/>
+<text x="612" y="167" class="hdr" text-anchor="middle" fill="#94a3b8">16</text>
+<text x="612" y="138" class="hdr" text-anchor="middle" fill="#94a3b8">28</text>
+<rect x="643" y="152" width="22" height="22" rx="3" fill="#3b82f6" stroke="#fff" stroke-width="1.2"/>
+<text x="654" y="167" class="hdr" text-anchor="middle" fill="#fff">14</text>
+<text x="654" y="138" class="hdr" text-anchor="middle" fill="#f8fafc">4</text>
+<rect x="685" y="152" width="22" height="22" rx="3" fill="#22c55e" stroke="#fff" stroke-width="1.2"/>
+<text x="696" y="167" class="hdr" text-anchor="middle" fill="#fff">12</text>
+<text x="696" y="138" class="hdr" text-anchor="middle" fill="#f8fafc">3</text>
+<rect x="727" y="152" width="22" height="22" rx="3" fill="#64748b" stroke="#fff" stroke-width="1.2"/>
+<text x="738" y="167" class="hdr" text-anchor="middle" fill="#fff">10</text>
+<text x="738" y="138" class="hdr" text-anchor="middle" fill="#f8fafc">GND</text>
+<rect x="769" y="152" width="22" height="22" rx="3" fill="#f97316" stroke="#fff" stroke-width="1.2"/>
+<text x="780" y="167" class="hdr" text-anchor="middle" fill="#fff">8</text>
+<text x="780" y="138" class="hdr" text-anchor="middle" fill="#f8fafc">2</text>
+<rect x="811" y="152" width="22" height="22" rx="3" fill="#1e293b" stroke="#64748b" stroke-width="1.2"/>
+<text x="822" y="167" class="hdr" text-anchor="middle" fill="#94a3b8">6</text>
+<text x="822" y="138" class="hdr" text-anchor="middle" fill="#94a3b8">SCL</text>
+<rect x="853" y="152" width="22" height="22" rx="3" fill="#1e293b" stroke="#64748b" stroke-width="1.2"/>
+<text x="864" y="167" class="hdr" text-anchor="middle" fill="#94a3b8">4</text>
+<text x="864" y="138" class="hdr" text-anchor="middle" fill="#94a3b8">SDA</text>
+<rect x="895" y="152" width="22" height="22" rx="3" fill="#1e293b" stroke="#fde047" stroke-width="1.2"/>
+<text x="906" y="167" class="hdr" text-anchor="middle" fill="#94a3b8">2</text>
+<text x="906" y="138" class="hdr" text-anchor="middle" fill="#fde047">3V3</text>
+<rect x="601" y="182" width="22" height="22" rx="3" fill="#1e293b" stroke="#64748b" stroke-width="1.2"/>
+<text x="612" y="197" class="hdr" text-anchor="middle" fill="#94a3b8">15</text>
+<text x="612" y="224" class="hdr" text-anchor="middle" fill="#94a3b8">21</text>
+<rect x="643" y="182" width="22" height="22" rx="3" fill="#1e293b" stroke="#64748b" stroke-width="1.2"/>
+<text x="654" y="197" class="hdr" text-anchor="middle" fill="#94a3b8">13</text>
+<text x="654" y="224" class="hdr" text-anchor="middle" fill="#94a3b8">GND</text>
+<rect x="685" y="182" width="22" height="22" rx="3" fill="#1e293b" stroke="#64748b" stroke-width="1.2"/>
+<text x="696" y="197" class="hdr" text-anchor="middle" fill="#94a3b8">11</text>
+<text x="696" y="224" class="hdr" text-anchor="middle" fill="#94a3b8">5</text>
+<rect x="727" y="182" width="22" height="22" rx="3" fill="#1e293b" stroke="#64748b" stroke-width="1.2"/>
+<text x="738" y="197" class="hdr" text-anchor="middle" fill="#94a3b8">9</text>
+<text x="738" y="224" class="hdr" text-anchor="middle" fill="#94a3b8">38</text>
+<rect x="769" y="182" width="22" height="22" rx="3" fill="#1e293b" stroke="#64748b" stroke-width="1.2"/>
+<text x="780" y="197" class="hdr" text-anchor="middle" fill="#94a3b8">7</text>
+<text x="780" y="224" class="hdr" text-anchor="middle" fill="#94a3b8">37</text>
+<rect x="811" y="182" width="22" height="22" rx="3" fill="#1e293b" stroke="#64748b" stroke-width="1.2"/>
+<text x="822" y="197" class="hdr" text-anchor="middle" fill="#94a3b8">5</text>
+<text x="822" y="224" class="hdr" text-anchor="middle" fill="#94a3b8">GND</text>
+<rect x="853" y="182" width="22" height="22" rx="3" fill="#1e293b" stroke="#64748b" stroke-width="1.2"/>
+<text x="864" y="197" class="hdr" text-anchor="middle" fill="#94a3b8">3</text>
+<text x="864" y="224" class="hdr" text-anchor="middle" fill="#94a3b8">5V</text>
+<rect x="895" y="182" width="22" height="22" rx="3" fill="#ef4444" stroke="#fff" stroke-width="1.2"/>
+<text x="906" y="197" class="hdr" text-anchor="middle" fill="#fff">1</text>
+<text x="906" y="224" class="hdr" text-anchor="middle" fill="#f8fafc">5V</text>
+<text x="576" y="182" class="pin-lbl" text-anchor="middle">…</text>
+<text x="576" y="246" class="pin-sub">格內是 pin 編號，格外是板上印字，彩色格要接線</text>
+<text x="576" y="263" class="warn">pin 1 是 5V，正上方的 pin 2 是 3V3：接 VIN 前先用電表確認 5V</text>
+
+  <!-- 3. DAC -->
+<rect x="560" y="300" width="380" height="235" rx="10" fill="#3b0764" stroke="#a855f7" stroke-width="2"/>
+<text x="750" y="324" class="pcb-title" text-anchor="middle">GY-PCM5102 32-bit I2S DAC</text>
+<rect x="884" y="336" width="66" height="46" rx="4" fill="#334155" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="917" y="356" class="" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="bold">3.5mm</text>
+<text x="917" y="370" class="" text-anchor="middle" fill="#fde047" font-size="9">耳機輸出</text>
+<rect x="732" y="392" width="196" height="110" rx="6" fill="#1e1b4b" stroke="#818cf8" stroke-width="1"/>
+<text x="742" y="410" class="warn">背面焊點（出廠未焊，必做）</text>
+<text x="742" y="427" class="pin-sub">H1L (FLT)</text>
+<text x="822" y="427" class="pin-sub">中間點接 L</text>
+<text x="742" y="443" class="pin-sub">H2L (DEMP)</text>
+<text x="822" y="443" class="pin-sub">中間點接 L</text>
+<text x="742" y="459" class="pin-sub">H3L (XSMT)</text>
+<text x="822" y="459" class="warn">中間點接 H</text>
+<text x="742" y="475" class="pin-sub">H4L (FMT)</text>
+<text x="822" y="475" class="pin-sub">中間點接 L</text>
+<text x="742" y="492" class="warn">第 3 組沒接 H 會完全沒聲音</text>
+<text x="735" y="344" class="pin-sub" text-anchor="middle">模組板邊順序：VIN GND LCK DIN BCK SCK</text>
+
+  <!-- 走線 -->
+<path class="wire" stroke="#ef4444" d="M 326 372 H 574"/>
+<path class="wire" stroke="#64748b" d="M 326 402 H 574"/>
+<path class="wire" stroke="#64748b" d="M 530 402 V 424 H 574"/>
+<circle cx="530" cy="402" r="4" fill="#64748b"/>
+<path class="wire" stroke="#f97316" d="M 326 446 H 574"/>
+<path class="wire" stroke="#22c55e" d="M 326 476 H 574"/>
+<path class="wire" stroke="#3b82f6" d="M 326 506 H 574"/>
+<text x="434" y="366" class="pin-sub" text-anchor="middle">5V 電源</text>
+<text x="434" y="396" class="pin-sub" text-anchor="middle">共地</text>
+<text x="434" y="440" class="pin-sub" text-anchor="middle">位元時脈</text>
+<text x="434" y="470" class="pin-sub" text-anchor="middle">左右聲道時脈</text>
+<text x="434" y="500" class="pin-sub" text-anchor="middle">音訊資料</text>
+<circle cx="326" cy="372" r="5" fill="#ef4444" stroke="#fff" stroke-width="1"/>
+<circle cx="326" cy="402" r="5" fill="#64748b" stroke="#fff" stroke-width="1"/>
+<circle cx="326" cy="446" r="5" fill="#f97316" stroke="#fff" stroke-width="1"/>
+<circle cx="326" cy="476" r="5" fill="#22c55e" stroke="#fff" stroke-width="1"/>
+<circle cx="326" cy="506" r="5" fill="#3b82f6" stroke="#fff" stroke-width="1"/>
+<circle cx="574" cy="372" r="5" fill="#ef4444" stroke="#fff" stroke-width="1"/>
+<text x="588" y="376" class="pin-lbl">VIN (5V)</text>
+<circle cx="574" cy="402" r="5" fill="#64748b" stroke="#fff" stroke-width="1"/>
+<text x="588" y="406" class="pin-lbl">GND</text>
+<circle cx="574" cy="424" r="5" fill="#64748b" stroke="#fde047" stroke-width="1.5"/>
+<text x="588" y="428" class="pin-lbl">SCK → 必接 GND!</text>
+<circle cx="574" cy="446" r="5" fill="#f97316" stroke="#fff" stroke-width="1"/>
+<text x="588" y="450" class="pin-lbl">BCK</text>
+<circle cx="574" cy="476" r="5" fill="#22c55e" stroke="#fff" stroke-width="1"/>
+<text x="588" y="480" class="pin-lbl">LCK（背面標 RCK）</text>
+<circle cx="574" cy="506" r="5" fill="#3b82f6" stroke="#fff" stroke-width="1"/>
+<text x="588" y="510" class="pin-lbl">DIN</text>
+
+<text x="40" y="566" class="note">⚠️ 接線前先拔掉 USB。SCK 沒接地會沒聲音；也可以改把 DAC 正面 SCK 旁的兩個焊點短路，兩者擇一。</text>
+<text x="40" y="586" class="note">　 焊完用電表檢查：1、2、4 的中間點與 GND 相通，3 的中間點與 3.3V 相通，3.3V 與 GND 沒有短路。</text>
+<text x="40" y="606" class="note">　 線盡量短（裝進外殼時約需 14 cm）。有底噪時，可在 DAC 的 VIN 與 GND 之間並聯 100uF + 0.1uF 電容。</text>
+</svg>
