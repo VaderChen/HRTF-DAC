@@ -41,7 +41,7 @@ pin 8、10、12、14 在同一排連續排列。接 VIN 前先用電表確認是
 
 ![外殼預覽](hardware/enclosure/enclosure_preview.png)
 
-- [`p4_local_dac_enclosure_bambu.3mf`](hardware/enclosure/p4_local_dac_enclosure_bambu.3mf)：拖進 Bambu Studio 即可切片。機身、桌面支架、4 個墊柱、1 個音效板壓片，PETG 約 149 g，不用支撐
+- [`p4_local_dac_enclosure_bambu.3mf`](hardware/enclosure/p4_local_dac_enclosure_bambu.3mf)：拖進 Bambu Studio 即可切片。機身、桌面支架、4 個墊柱、1 個音效板壓片，PETG 約 264 g，設計成不用支撐。支架的 50% 填充是配重，請不要調低
 - [`p4_local_dac_enclosure.step`](hardware/enclosure/p4_local_dac_enclosure.step)：供 Fusion 360、FreeCAD 等 CAD 軟體修改
 - 另需：M2.5×12 沉頭螺絲 4 支、M2.5×8 沉頭螺絲 1 支、10×3 mm 橡膠腳墊 4 個。DAC 到排針的線留約 14 cm
 
@@ -57,6 +57,8 @@ pin 8、10、12、14 在同一排連續排列。接 VIN 前先用電表確認是
 | DAC 耳機座高度／凸出板邊 | 5 mm／1.8 mm |
 
 DAC 背面只有 5 mm 空間，不能有朝後的排針。
+
+機身沿著自身長邊方向滑進支架，底部前緣由兩片擋唇扣住。模擬中（未接線、板重以 106 g 估計），在螢幕上緣中央與偏側 30 mm 處持續按 300 g 都沒有翻倒；腳墊或桌面太滑時會先滑動。插拔耳機時請用另一手扶住機身。
 
 ## USB 埠
 
