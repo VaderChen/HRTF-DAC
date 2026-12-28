@@ -13,6 +13,8 @@ ESP32-P4 版 (p4_local_dac) 雙耳房間脈衝響應 (BRIR) 資料產生器
   4. 可選的音色校正：左右耳套用同一條增益曲線，保留 ILD / ITD，只壓低整體頻譜染色。
   5. 另外收錄 S3 版的三種 224-tap 算法 (直達音濾波)，與 P4 版 Profile 共用房間模型，供實機切換比較。
   6. 早期反射由鏡像聲源法計算，每一道反射都用「它自己入射方向」的 KEMAR 實測 HRTF 濾波。
+  7. Over-Ear (耳罩式耳機)：聲音會再經過聆聽者自己的耳廓，因此去掉 KEMAR 的耳廓細節，只留 ITD 與平滑的 ILD，
+     直達音與早期反射都使用這種 HRTF，並另存一組早期反射。
 
 用法:
   python3 tools/generate_brir_p4.py --kemar-dir <full 解壓目錄> --out p4_local_dac/main/brir_data.bin
@@ -49,6 +51,11 @@ PROFILES = [
     ("Measured", "L", 0.00),
     ("LargeEar", "R", 0.50),
 ]
+
+# 耳罩式耳機用：前方喇叭 ±22 度 (30 度在耳機上容易聽成在兩側)，天花板反射減弱 (低頻, 高頻)，避免把聲音往上拉
+OVER_EAR_NAME = "Over-Ear"          # 排在 S3 算法之後
+OVER_EAR_CHANNELS = [(n, math.copysign(22.0, a) if n in ("FL", "FR") else a, w) for n, a, w in CHANNELS]
+OVER_EAR_CEILING = (0.38, 0.24)
 
 # S3 版的 224-tap 算法 (接在 PROFILES 之後，順序與 hrtf_profile_t 一致)；128-tap 的 DF+ / DF Raw 不收錄
 S3_NAMES = ["HD Std", "HD Large", "Spherical"]
@@ -201,18 +208,33 @@ class HrtfSet:
         return smooth_oct(self.freqs, np.maximum(np.real(num / np.sqrt(pl * pr)), 0), 3.0)
 
 
+class HeadOnlySet:
+    """去掉耳廓細節的 HRTF：雙耳能量和完全平坦，只保留 ITD 與一個八度平滑的 ILD"""
+
+    def __init__(self, base: HrtfSet):
+        self.base, self.freqs, self.cache = base, base.freqs, {}
+
+    def ear(self, az_deg: float, el_deg: float, ear: str):
+        key = (round(az_deg, 2), round(el_deg, 1))
+        if key not in self.cache:
+            (ml, tl), (mr, tr) = (self.base.ear(az_deg, el_deg, e) for e in "LR")
+            r = smooth_oct(self.freqs, ml ** 2, 1.0) / smooth_oct(self.freqs, mr ** 2, 1.0)
+            self.cache[key] = {"L": (np.sqrt(2 * r / (1 + r)), tl), "R": (np.sqrt(2 / (1 + r)), tr)}
+        return self.cache[key][ear]
+
+
 # ---------------------------------------------------------------------------
 # 直達音
 # ---------------------------------------------------------------------------
-def build_direct(hs: HrtfSet, alpha: float, taps: int = DIRECT_TAPS):
+def build_direct(hs, alpha: float, taps: int = DIRECT_TAPS, channels=CHANNELS):
     """回傳 (irs[ch][ear][taps] @44.1k 最小相位, toa[ch][ear] 秒，已扣除雙耳平均)"""
     f = hs.freqs
     fade = np.ones(taps)
     n_fade = 64
     fade[-n_fade:] = 0.5 + 0.5 * np.cos(np.linspace(0, np.pi, n_fade))
-    irs = np.zeros((len(CHANNELS), 2, taps))
-    toa = np.zeros((len(CHANNELS), 2))
-    for c, (_, az, _) in enumerate(CHANNELS):
+    irs = np.zeros((len(channels), 2, taps))
+    toa = np.zeros((len(channels), 2))
+    for c, (_, az, _) in enumerate(channels):
         ml, tl = hs.ear(az, 0.0, "L")
         mr, tr = hs.ear(az, 0.0, "R")
         # 音色校正：雙耳共用同一增益，ILD / ITD 不變 (低頻與高頻端逐漸停用)
@@ -292,7 +314,7 @@ def wall_gain(f: np.ndarray, lo_hi) -> np.ndarray:
     return hi + (lo - hi) * s
 
 
-def build_er(hs: HrtfSet, room: dict, taps_sec: float, seed: int):
+def build_er(hs, room: dict, taps_sec: float, seed: int, channels=CHANNELS):
     """回傳 er[ch][ear][N_FFT] @44.1k，時間 0 = 直達音到達時刻 (含 DIRECT_PREDELAY)"""
     f = hs.freqs
     c0 = 343.0
@@ -302,11 +324,11 @@ def build_er(hs: HrtfSet, room: dict, taps_sec: float, seed: int):
     W = {k: wall_gain(f, v) for k, v in room["walls"].items()}
     hp = 1.0 / np.sqrt(1.0 + (130.0 / np.maximum(f, 1.0)) ** 4)     # 低頻反射會讓低音混濁，130 Hz 以下移除
     win_end = taps_sec
-    out = np.zeros((len(CHANNELS), 2, N_FFT))
+    out = np.zeros((len(channels), 2, N_FFT))
     order = 1 + int(math.ceil((win_end * c0 + room["dist"]) / (2 * min(Lx, Ly, Lz)))) + 1
     minph_cache = {}
 
-    for ci, (_, az, wall) in enumerate(CHANNELS):
+    for ci, (_, az, wall) in enumerate(channels):
         r0 = min(room["dist"], (min(ex, Lx - ex) - wall) / max(abs(math.sin(math.radians(az))), 1e-6))
         sx = ex + r0 * math.sin(math.radians(az))
         sy = ey + r0 * math.cos(math.radians(az))
@@ -412,8 +434,11 @@ def main() -> None:
     sets = {p: HrtfSet(kemar[p], p) for p in ("L", "R")}
 
     direct, toas = [], []
+    head_only = HeadOnlySet(sets["L"])
     built = [build_direct(sets[pinna], alpha) for _, pinna, alpha in PROFILES] + build_s3(args.kemar_dir)
-    names = [n for n, _, _ in PROFILES] + S3_NAMES
+    built.append(build_direct(head_only, 0.0, channels=OVER_EAR_CHANNELS))
+    names = [n for n, _, _ in PROFILES] + S3_NAMES + [OVER_EAR_NAME]
+    er_set = [int(n == OVER_EAR_NAME) for n in names]                  # 每個 Profile 使用哪一組早期反射
     for name, (irs, toa) in zip(names, built):
         # 響度正規化：五個聲道的平均雙耳功率 = 1
         p = np.mean([pink_power(irs[c], FS_SRC) for c in range(N_REF)])
@@ -424,9 +449,14 @@ def main() -> None:
         print(f"[profile {name:9s}] ITD(us) " + " ".join(f"{n}={v:+.0f}" for (n, *_), v in zip(CHANNELS, itd)))
 
     ers, room_info = [], []
-    for i, room in enumerate(ROOMS):
+    def soft_ceiling(room):
+        lo, hi = room["walls"]["z1"]
+        return dict(room, walls=dict(room["walls"], z1=(lo * OVER_EAR_CEILING[0], hi * OVER_EAR_CEILING[1])))
+    er_jobs = [(sets["L"], i, room, CHANNELS) for i, room in enumerate(ROOMS)]
+    er_jobs += [(head_only, i, soft_ceiling(room), OVER_EAR_CHANNELS) for i, room in enumerate(ROOMS)]
+    for hs, i, room, channels in er_jobs:
         # 多算 12 ms 供衰減斜率與晚期能量估計，輸出時再截斷
-        er = build_er(sets["L"], room, (ER_TAPS - 40) / max(RATES) + 0.012, seed=20 + i)
+        er = build_er(hs, room, (ER_TAPS - 40) / max(RATES) + 0.012, seed=20 + i, channels=channels)
         e = [pink_power(er[c, :, :4096], FS_SRC) for c in range(len(CHANNELS))]
         print(f"[room {room['name']:7s}] 早期反射 / 直達 (dB): " +
               " ".join(f"{n}={10 * math.log10(v):+.1f}" for (n, *_), v in zip(CHANNELS, e)))
@@ -448,10 +478,11 @@ def main() -> None:
     print("擴散場雙耳相干度: " + " ".join(f"{hz}Hz={coh[np.argmin(abs(f - hz))]:.2f}" for hz in (100, 200, 400, 700, 1000, 2000, 4000)))
 
     # ---- 輸出 ----
-    hdr = struct.pack("<4sIIIIIII", b"BRR1", len(RATES), len(names), len(ROOMS), len(CHANNELS),
-                      DIRECT_TAPS, ER_TAPS, int(DIRECT_PREDELAY))
+    hdr = struct.pack("<4sIIIIIIII", b"BRR2", len(RATES), len(names), len(ROOMS), len(CHANNELS),
+                      DIRECT_TAPS, ER_TAPS, int(DIRECT_PREDELAY), max(er_set) + 1)
     blob = [hdr, np.array(RATES, "<u4").tobytes(),
-            np.array(room_info, "<f4").tobytes()]                      # [room](rt60, rho0, e_er, e_late)
+            np.array(er_set, "<u4").tobytes(),                         # [profile] 早期反射組別
+            np.array(room_info, "<f4").tobytes()]                      # [set][room](rt60, rho0, e_er, e_late)
     blob.append(np.array(toas, "<f4").tobytes())                       # [profile][ch][ear] 秒
     for fs in RATES:
         d = np.stack([resample_ir(x, fs, DIRECT_TAPS) * (FS_SRC / fs) for x in direct])
@@ -465,7 +496,7 @@ def main() -> None:
             fade = np.ones(ER_TAPS)
             fade[-n_fade:] = np.cos(np.linspace(0, np.pi / 2, n_fade))  # 與晚期殘響等功率交接
             rs.append(x * fade)
-        blob.append(np.stack(rs).astype("<f4").tobytes())              # [room][ch][ear][taps]
+        blob.append(np.stack(rs).astype("<f4").tobytes())              # [set][room][ch][ear][taps]
     data = b"".join(blob)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_bytes(data)

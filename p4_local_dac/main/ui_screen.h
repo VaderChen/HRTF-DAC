@@ -9,6 +9,7 @@
 typedef struct {
     bool     usb_mounted, usb_high_speed, playing, host_mute, switching;
     uint32_t rate;
+    float    host_db;       // 電腦端音量 (<= 0 dB)
     float    in_peak[AUDIO_IN_CHANNELS], out_peak[AUDIO_OUT_CHANNELS];  // 線性峰值
     float    limiter_db, load_pct, drift_ppm;
     uint32_t taps, underruns;

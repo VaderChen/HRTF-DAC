@@ -218,7 +218,7 @@ static void test_engine(const uint8_t *blob, size_t len, const char *dump)
     double e51 = 0; for (int i = 0; i < 32 * (int)B; i++) e51 += a[0][i] * a[0][i] + a[1][i] * a[1][i];
     CHECK(fabs(e51 - er71[1]) > 1e-4 && e51 > 0.3, "切回 5.1 後 SL 改用 110 度濾波 (能量 %.2f)", e51);
 
-    // 七種濾波器：左右對稱、響度一致 (7.1，含房間)
+    // 各種濾波器：左右對稱、響度一致 (7.1，含房間)
     p.layout = HRTF_LAYOUT_71;
     double sym = 0, emin = 1e9, emax = 0;
     for (int f = 0; f < HRTF_PROFILE_COUNT; f++) {
@@ -234,8 +234,8 @@ static void test_engine(const uint8_t *blob, size_t len, const char *dump)
         emin = fmin(emin, e); emax = fmax(emax, e);
         printf("     %-9s 能量 %.2f\n", hrtf_profile_name((uint32_t)f), e / 3);
     }
-    CHECK(sym < 1e-4, "七種濾波器左右鏡像最大差異 %.1e", sym);
-    CHECK(emax / emin < 4, "七種濾波器能量差 %.1f dB", 10 * log10(emax / emin));
+    CHECK(sym < 1e-4, "各種濾波器左右鏡像最大差異 %.1e", sym);
+    CHECK(emax / emin < 4, "各種濾波器能量差 %.1f dB", 10 * log10(emax / emin));
     hrtf_params_default(&p); hrtf_engine_set_params(&p); settle();
 
     // 換組無爆音：1 kHz 正弦持續播放，逐一切換所有設定

@@ -31,7 +31,7 @@ int main(int argc, char **argv)
     ui_model_t m = { .usb_mounted = true, .usb_high_speed = true, .playing = true, .rate = 48000, .in_peak = {0.4f, 0.35f, 0.6f, 0.95f, 0.08f, 0.05f, 0.12f, 0.1f},
                      .out_peak = {0.5f, 0.42f}, .limiter_db = -1.3f, .load_pct = 41, .drift_ppm = -23, .taps = 1536 };
     shot(dir, "main", &m);
-    p.layout = HRTF_LAYOUT_71; p.profile = HRTF_PROFILE_S3_HD_STD; hrtf_engine_set_params(&p); shot(dir, "main71", &m);
+    p.layout = HRTF_LAYOUT_71; p.profile = HRTF_PROFILE_OVER_EAR; m.host_db = -17.5f; hrtf_engine_set_params(&p); shot(dir, "main71", &m);
     p.bass_db = 2.5f; p.surround_db = -3; p.bypass = true; hrtf_engine_set_params(&p);
     ui_screen_show_page(1); shot(dir, "tune", &m);
     return 0;

@@ -145,7 +145,7 @@ const char *hrtf_layout_name(uint32_t l)
 
 const char *hrtf_profile_name(uint32_t p)
 {
-    static const char *const n[] = { "Natural", "Music", "Measured", "Large Ear", "HD Std", "HD Large", "Spherical" };
+    static const char *const n[] = { "Natural", "Music", "Measured", "Large Ear", "HD Std", "HD Large", "Spherical", "Over-Ear" };
     return p < HRTF_PROFILE_COUNT ? n[p] : "?";
 }
 
@@ -199,7 +199,7 @@ static bool build_ir(const ir_key_t *key)
     brir_room_info_t ri = {0};
     float amb = 0.0f, norm = 1.0f;
     if (room_on) {
-        brir_data_room(&s_data, key->room - 1U, &ri);
+        brir_data_room(&s_data, key->profile, key->room - 1U, &ri);
         amb = key->ambience;
         norm = 1.0f / sqrtf(1.0f + amb * amb * (ri.e_er + ri.e_late));      // 切換房間時維持響度
     }
@@ -216,7 +216,7 @@ static bool build_ir(const ir_key_t *key)
             add_delayed(h, tmp, s_data.direct_taps, d, norm);
             if (room_on) {
                 const float g = amb * norm * ((c == 2U) ? CENTER_ER : 1.0f);
-                brir_data_er(&s_data, (uint32_t)rate, key->room - 1U, dc, e, tmp);
+                brir_data_er(&s_data, (uint32_t)rate, key->profile, key->room - 1U, dc, e, tmp);
                 for (uint32_t i = 0; i < HRTF_IR_TAPS; i++) {
                     h[i] += g * tmp[i];
                 }
@@ -383,7 +383,7 @@ void hrtf_engine_set_max_parts(uint32_t parts)
 bool hrtf_engine_init(const uint8_t *brir_blob, size_t len, uint32_t fs)
 {
     if (!brir_data_open(&s_data, brir_blob, len) || s_data.er_taps != HRTF_IR_TAPS ||
-        s_data.n_ch != HRTF_DATA_CHANNELS || s_data.n_profiles != HRTF_PROFILE_COUNT || s_data.n_profiles < HRTF_PROFILE_COUNT ||
+        s_data.n_ch != HRTF_DATA_CHANNELS || s_data.n_profiles != HRTF_PROFILE_COUNT ||
         s_data.n_rooms < HRTF_ROOM_COUNT - 1U) {
         return false;
     }

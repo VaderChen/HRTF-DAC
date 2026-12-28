@@ -45,13 +45,17 @@ static const tune_t s_tune[] = {
 };
 #define TUNES (sizeof(s_tune) / sizeof(s_tune[0]))
 
-static lv_obj_t *s_page[2], *s_nav, *s_status, *s_mode, *s_profile, *s_room, *s_vol, *s_vol_lbl, *s_foot;
+static lv_obj_t *s_page[2], *s_nav, *s_status, *s_mode, *s_profile, *s_room, *s_vol, *s_vol_lbl, *s_vol_title, *s_foot;
 static lv_obj_t *s_bar[METERS], *s_bar_lbl[METERS], *s_in_title;
 static lv_obj_t *s_tune_sl[TUNES], *s_tune_lbl[TUNES];
 static float     s_meter_db[METERS];
 static int       s_meter_hot[METERS];
 static hrtf_params_t s_shown;
 static bool      s_syncing;
+static bool      s_host_mute;
+static float     s_host_db;              // 電腦端音量；畫面上的 VOLUME = 電腦端 + 本機
+
+static float clampf_db(float db) { return fmaxf(fminf(db, 0.0f), -60.0f); }
 
 static float *field(hrtf_params_t *p, const tune_t *t) { return (float *)((char *)p + t->off); }
 
@@ -164,9 +168,11 @@ static void on_room(lv_event_t *e)
 static void on_volume(lv_event_t *e)
 {
     if (s_syncing) return;
+    if (s_host_mute) return;            // 電腦靜音時不改本機音量，避免解除後突然變大聲
     hrtf_params_t p;
     hrtf_engine_get_params(&p);
-    p.volume_db = (float)lv_slider_get_value(lv_event_get_target_obj(e));
+    const int32_t v = lv_slider_get_value(lv_event_get_target_obj(e));
+    p.volume_db = (v <= -60) ? -60.0f : fminf((float)v - s_host_db, 0.0f);      // 總音量以電腦端音量為上限
     hrtf_engine_set_params(&p);
 }
 
@@ -233,7 +239,7 @@ static void build_main(lv_obj_t *pg)
     static const char *const names[METERS] = { "FL", "FR", "FC", "LFE", "SL", "SR", "BL", "BR", "L", "R" };
     static const char *const mode_map[]    = { "5.1", "7.1", "BYPASS", "" };
     static const char *const profile_map[] = { "Natural", "Music", "Measured", "Large Ear", "\n",    // 順序同 hrtf_profile_t
-                                               "HD Std", "HD Large", "Spherical", "" };
+                                               "HD Std", "HD Large", "Spherical", "Over-Ear", "" };
     const int32_t cw = W - 2 * PAD;
 
     lv_obj_t *card = panel(pg, PAD, 0, cw, 236, C_CARD, 16);
@@ -260,7 +266,8 @@ static void build_main(lv_obj_t *pg)
     lv_obj_set_pos(label(pg, "PROFILE", &lv_font_montserrat_14, C_MUTED), PAD + 4, 336);
     s_profile = segmented(pg, PAD, 358, cw, 120, profile_map, &lv_font_montserrat_16, on_profile);
 
-    lv_obj_set_pos(label(pg, "VOLUME", &lv_font_montserrat_14, C_MUTED), PAD + 4, 508);
+    s_vol_title = label(pg, "VOLUME", &lv_font_montserrat_14, C_MUTED);
+    lv_obj_set_pos(s_vol_title, PAD + 4, 508);
     s_vol_lbl = label(pg, "0 dB", &lv_font_montserrat_20, C_TEXT);
     lv_obj_align(s_vol_lbl, LV_ALIGN_TOP_RIGHT, -(PAD + 4), 502);
     s_vol = slider(pg, PAD + 14, 552, cw - 28, -60, 0, on_volume, NULL);
@@ -336,12 +343,17 @@ static void sync_params(void)
     if (first || p.layout != s_shown.layout)   layout_meters(p.layout == HRTF_LAYOUT_71);
     if (first || p.profile != s_shown.profile) lv_buttonmatrix_set_button_ctrl(s_profile, p.profile, LV_BUTTONMATRIX_CTRL_CHECKED);
     if (first || p.room != s_shown.room)       lv_buttonmatrix_set_button_ctrl(s_room, p.room, LV_BUTTONMATRIX_CTRL_CHECKED);
-    if (first || p.volume_db != s_shown.volume_db) {
-        lv_slider_set_value(s_vol, (int32_t)lroundf(p.volume_db), LV_ANIM_OFF);
-        if (p.volume_db <= -59.9f) lv_snprintf(t, sizeof(t), "Mute");
-        else                       lv_snprintf(t, sizeof(t), "%d dB", (int)lroundf(p.volume_db));
-        set_text(s_vol_lbl, t);
+    const float total = s_host_mute ? -60.0f : fmaxf(p.volume_db + s_host_db, -60.0f);
+    const int32_t vol = (int32_t)lroundf(total);
+    if (!lv_obj_has_state(s_vol, LV_STATE_PRESSED) && lv_slider_get_value(s_vol) != vol) {      // 拖動中不搶滑桿
+        lv_slider_set_value(s_vol, vol, LV_ANIM_OFF);
     }
+    if (total <= -59.9f) lv_snprintf(t, sizeof(t), "Mute");
+    else                 lv_snprintf(t, sizeof(t), "%d dB", (int)vol);
+    set_text(s_vol_lbl, t);
+    if (s_host_db <= -0.5f) lv_snprintf(t, sizeof(t), "VOLUME   computer %d dB", (int)lroundf(s_host_db));
+    else                    lv_snprintf(t, sizeof(t), "VOLUME");
+    set_text(s_vol_title, t);
     for (size_t i = 0; i < TUNES; i++) {
         const float v = *field(&p, &s_tune[i]);
         if (!first && v == *field(&s_shown, &s_tune[i])) {
@@ -363,6 +375,8 @@ static void sync_params(void)
 void ui_screen_update(const ui_model_t *m)
 {
     char t[96];
+    s_host_db = clampf_db(m->host_db);
+    s_host_mute = m->host_mute;
     sync_params();
 
     for (int i = 0; i < (int)METERS; i++) {

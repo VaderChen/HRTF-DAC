@@ -15,12 +15,13 @@ typedef struct {
 typedef struct {
     uint32_t n_rates, n_profiles, n_rooms, n_ch;
     uint32_t direct_taps, er_taps, predelay;
-    const uint8_t *rates, *rooms, *toa, *direct, *er;
+    uint32_t n_sets;        // 早期反射組數：每個 Profile 指定使用其中一組
+    const uint8_t *rates, *er_set, *rooms, *toa, *direct, *er;
 } brir_data_t;
 
 bool brir_data_open(brir_data_t *d, const uint8_t *blob, size_t len);
 int  brir_data_rate_index(const brir_data_t *d, uint32_t fs);
-void brir_data_room(const brir_data_t *d, uint32_t room, brir_room_info_t *out);
+void brir_data_room(const brir_data_t *d, uint32_t profile, uint32_t room, brir_room_info_t *out);
 float brir_data_toa(const brir_data_t *d, uint32_t profile, uint32_t ch, uint32_t ear);
 void brir_data_direct(const brir_data_t *d, uint32_t rate, uint32_t profile, uint32_t ch, uint32_t ear, float *out);
-void brir_data_er(const brir_data_t *d, uint32_t rate, uint32_t room, uint32_t ch, uint32_t ear, float *out);
+void brir_data_er(const brir_data_t *d, uint32_t rate, uint32_t profile, uint32_t room, uint32_t ch, uint32_t ear, float *out);
