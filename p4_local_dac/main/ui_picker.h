@@ -27,4 +27,5 @@ typedef struct {
 void      ui_picker_set_style(const ui_picker_style_t *st);         // 建立畫面前設定
 lv_obj_t *ui_picker_create(lv_obj_t *parent, const box_t *b, const char *title, const ui_picker_t *p, uint32_t selected, ui_picker_side_t side);
 void      ui_picker_select(lv_obj_t *button, uint32_t i);           // 只更新顯示，不呼叫 picked
+void      ui_picker_enable(lv_obj_t *button, bool on);              // 停用時變暗，點按與滑動都沒有反應，仍顯示目前選項
 void      ui_picker_close(void);

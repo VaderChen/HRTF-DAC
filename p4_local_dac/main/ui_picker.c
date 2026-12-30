@@ -340,6 +340,9 @@ static void on_draw_dots(lv_event_t *e)
 {
     lv_obj_t *o = lv_event_get_target_obj(e);
     const button_t *const u = lv_event_get_user_data(e);
+    if (lv_obj_has_state(o, LV_STATE_DISABLED)) {
+        return;
+    }
     lv_area_t a;
     lv_obj_get_coords(o, &a);
     lv_draw_rect_dsc_t d;
@@ -366,6 +369,8 @@ lv_obj_t *ui_picker_create(lv_obj_t *parent, const box_t *b, const char *title, 
     lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
     u->title = title;
     ui_decor(o, DECOR_TILE, 16);
+    lv_obj_set_style_opa(o, LV_OPA_40, LV_STATE_DISABLED);
+    lv_obj_set_style_shadow_opa(o, LV_OPA_TRANSP, LV_STATE_DISABLED);
     lv_obj_add_event_cb(o, on_button, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(o, on_button, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(o, on_button, LV_EVENT_RELEASED, NULL);
@@ -391,6 +396,8 @@ lv_obj_t *ui_picker_create(lv_obj_t *parent, const box_t *b, const char *title, 
     const int32_t dw = (p->count - 1) * DOT_PITCH + DOT;
     u->dots = box(o, b->w - 16 - dw, 18, dw, DOT);
     lv_obj_add_event_cb(u->dots, on_draw_dots, LV_EVENT_DRAW_MAIN, u);
+    // 自行繪製的圖示不受 opa 影響，直接用較暗的顏色
+    lv_obj_set_style_text_color(u->icon, lv_color_mix(s_st.muted, ui_decor_base(DECOR_DIAL), LV_OPA_50), LV_STATE_DISABLED);
     ui_picker_select(o, selected);
     return o;
 }
@@ -403,4 +410,18 @@ void ui_picker_select(lv_obj_t *button, uint32_t i)
     lv_obj_invalidate(u->icon);
     lv_obj_invalidate(u->dots);
     lv_label_set_text(u->value, u->p->name(i));
+}
+
+void ui_picker_enable(lv_obj_t *button, bool on)
+{
+    if (on != lv_obj_has_state(button, LV_STATE_DISABLED)) {
+        return;
+    }
+    if (!on && button == s_owner) {
+        ui_picker_close();
+    }
+    lv_obj_set_state(button, LV_STATE_DISABLED, !on);       // 停用的物件不會收到觸控事件
+    for (uint32_t i = 0; i < lv_obj_get_child_count(button); i++) {
+        lv_obj_set_state(lv_obj_get_child(button, (int32_t)i), LV_STATE_DISABLED, !on);
+    }
 }

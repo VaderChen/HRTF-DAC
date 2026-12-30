@@ -264,7 +264,7 @@ static void print_status(void)
     out("  DSP: load=%.1f%% peak=%.1f%% max_taps=%u | drift=%+.0f ppm level=%.0f underrun=%u overrun=%u\r\n"
         "  I2S: %u -> %u Hz (setting: %s), %s%s, late buffers=%u, longest gap=%.1f ms (limit %.1f)\r\n",
         a.load_avg, a.load_peak, (unsigned)a.max_taps, a.drift_ppm, a.level, (unsigned)a.underruns, (unsigned)a.overruns,
-        (unsigned)a.rate, (unsigned)a.out_rate, control_get_output_rate() ? "fixed" : "auto",
+        (unsigned)a.rate, (unsigned)a.out_rate, !control_get_output_rate() ? "auto" : p.bypass ? "fixed, not used in bypass" : "fixed",
         a.host_clock ? "source follows our clock" : "resampling to our clock", a.exact ? ", bit-exact" : "", (unsigned)a.dma_late, a.gap_max_ms, a.buffer_ms);
     char air[320];
     if (airplay_describe(air, sizeof(air))) {

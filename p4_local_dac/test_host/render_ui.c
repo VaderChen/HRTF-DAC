@@ -282,6 +282,14 @@ int main(int argc, char **argv)
         const char *const title = ui_text(prefs.lang, T_OUT_RATE);
         const int calls = s_calls;
         CHECK(shows(ui_text(prefs.lang, T_AUTO)));
+        // 直通時停用，按鈕仍顯示設定值；離開直通後恢復
+        lv_obj_t *const rate = lv_obj_get_parent(find_text(lv_screen_active(), title));
+        ui_model_t fixed = m;
+        fixed.rate_setting = 8; run(2, &fixed);
+        hrtf_engine_get_params(&p); CHECK(p.bypass && lv_obj_has_state(rate, LV_STATE_DISABLED) && shows("384 kHz"));
+        tap_text(title, &fixed); CHECK(!bubble_open()); swipe_text(title, -60, &fixed); run(20, &fixed); CHECK(s_calls == calls && shows("384 kHz"));
+        shot(dir, "settings_bypass", &fixed);
+        p.bypass = false; hrtf_engine_set_params(&p); run(2, &m); CHECK(!lv_obj_has_state(rate, LV_STATE_DISABLED));
         tap_text(title, &m); CHECK(bubble_open());
         tap_text("384 kHz", &m); CHECK(s_calls == calls + 1 && s_got.out_rate == 8 && s_got.lang == prefs.lang && !bubble_open());
         ui_model_t r = m;
@@ -315,18 +323,29 @@ int main(int argc, char **argv)
     {
         const char *const stereo = ui_text(prefs.lang, T_STEREO);
         lv_obj_t *const alg = lv_obj_get_parent(find_text(lv_screen_active(), profile));
-        CHECK(lv_obj_get_style_opa(alg, 0) == LV_OPA_COVER);
+        CHECK(!lv_obj_has_state(alg, LV_STATE_DISABLED));
+        hrtf_engine_get_params(&p); const uint8_t alg_was = p.profile;
+        // 停用的按鈕：點一下不開泡泡，滑動不換項目
+#define ALG_OFF(model) do { CHECK(lv_obj_has_state(alg, LV_STATE_DISABLED) && lv_obj_get_style_opa(alg, 0) == LV_OPA_40); \
+            tap_text(profile, model); CHECK(!bubble_open()); swipe_text(profile, -60, model); swipe_text(profile, 60, model); swipe_text(profile, -60, model); \
+            run(20, model); hrtf_engine_get_params(&p); CHECK(p.profile == alg_was && find_part(alg, ui_text(prefs.lang, T_PROFILE_0 + alg_was))); } while (0)
         tap_text(mode, &m); tap_text(stereo, &m); hrtf_engine_get_params(&p); CHECK(p.layout == HRTF_LAYOUT_STEREO && !p.bypass);
+        ui_screen_show_page(2); run(2, &m); CHECK(!lv_obj_has_state(lv_obj_get_parent(find_text(lv_screen_active(), ui_text(prefs.lang, T_OUT_RATE))), LV_STATE_DISABLED));      // 立體聲仍可強制輸出
+        ui_screen_show_page(0); run(2, &m);
         ui_model_t s = m;
         s.rate = s.out_rate = 384000; s.taps = 0; s.limiter_db = 0; memset(s.in_peak + 2, 0, sizeof(s.in_peak) - 2 * sizeof(float));
-        run(20, &s); CHECK(status_has("384 kHz / 2 ch") && !status_has("→") && lv_obj_get_style_opa(alg, 0) == LV_OPA_50);
+        run(20, &s); CHECK(status_has("384 kHz / 2 ch") && !status_has("→"));
+        ALG_OFF(&s);
         CHECK(find_part(lv_screen_active(), "DSP ") && !strstr(lv_label_get_text(find_part(lv_screen_active(), "DSP ")), "taps"));
         shot(dir, "stereo", &s);
         s.rate = 176400; s.out_rate = 352800; run(2, &s); CHECK(status_has("176.4 → 352.8 kHz / 2 ch") && status_gap() >= 32);      // 最寬的組合
         s.rate = 44100; s.out_rate = 384000; shot(dir, "stereo_convert", &s); CHECK(status_has("44.1 → 384 kHz / 2 ch"));
         swipe_text(mode, 60, &m); run(20, &m); hrtf_engine_get_params(&p); CHECK(p.bypass && p.layout == HRTF_LAYOUT_STEREO);         // BYPASS 沿用目前的來源
-        CHECK(lv_obj_get_style_opa(alg, 0) == LV_OPA_50);
-        tap_text(mode, &m); tap_text("7.1.4", &m); run(5, &m); hrtf_engine_get_params(&p); CHECK(p.layout == HRTF_LAYOUT_714 && !p.bypass && lv_obj_get_style_opa(alg, 0) == LV_OPA_COVER);
+        ALG_OFF(&m); shot(dir, "bypass", &m);
+        tap_text(mode, &m); tap_text("7.1.4", &m); run(5, &m); hrtf_engine_get_params(&p); CHECK(p.layout == HRTF_LAYOUT_714 && !p.bypass && !lv_obj_has_state(alg, LV_STATE_DISABLED));
+        tap_text(profile, &m); CHECK(bubble_open());             // 泡泡開著時改由序列埠切換模式：泡泡要收起
+        p.bypass = true; hrtf_engine_set_params(&p); run(5, &m); CHECK(!bubble_open()); ALG_OFF(&m);
+        p.bypass = false; hrtf_engine_set_params(&p); run(5, &m); tap_text(profile, &m); CHECK(bubble_open()); touch(2, 2, 2, &m); CHECK(!bubble_open());
     }
     tap_text(mode, &m); tap_text("AirPlay", &m); hrtf_engine_get_params(&p); CHECK(p.layout == HRTF_LAYOUT_AIRPLAY && !p.bypass);
     ui_model_t a = m;

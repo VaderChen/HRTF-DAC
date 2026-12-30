@@ -24,4 +24,4 @@ typedef struct {
 void audio_task_start(ring_t *ring);
 void audio_task_get_status(audio_status_t *s, bool reset_peak);
 void audio_task_selftest(void);     // 依序播放目前格式每個聲道的測試音
-void audio_task_set_output_rate(uint32_t hz);       // 0 = 自動 (與來源相同)，否則為 rc_rates[] 之一：任意任務可呼叫
+void audio_task_set_output_rate(uint32_t hz);       // 0 = 自動 (與來源相同)，否則為 rc_rates[] 之一；直通 (BYPASS) 時一律與來源相同。任意任務可呼叫

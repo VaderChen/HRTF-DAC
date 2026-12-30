@@ -1027,8 +1027,8 @@ static void sync_params(void)
     if (first || p.bypass != s_shown.bypass || p.layout != s_shown.layout) {
         ui_picker_select(s_mode, p.bypass ? (uint32_t)MODE_BYPASS : p.layout == HRTF_LAYOUT_AIRPLAY ? (uint32_t)MODE_AIRPLAY :
                                  p.layout == HRTF_LAYOUT_STEREO ? (uint32_t)MODE_STEREO : p.layout);
-        const bool hrtf = !p.bypass && p.layout != HRTF_LAYOUT_STEREO;                  // 兩者都不使用演算法，按鈕變暗但仍可預先選擇
-        lv_obj_set_style_opa(s_profile, hrtf ? LV_OPA_COVER : LV_OPA_50, 0);
+        ui_picker_enable(s_profile, !p.bypass && p.layout != HRTF_LAYOUT_STEREO);       // 直通與立體聲不使用演算法
+        ui_picker_enable(s_rate, !p.bypass);                                            // 直通一律照來源的取樣率輸出
     }
     if (first || p.bypass != s_shown.bypass) {              // BYPASS 時輸入電平停止，標籤變暗
         lv_obj_set_style_text_opa(s_in_title, p.bypass ? LV_OPA_40 : LV_OPA_COVER, 0);

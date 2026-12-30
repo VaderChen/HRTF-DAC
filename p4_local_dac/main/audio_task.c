@@ -188,16 +188,19 @@ typedef struct {
     float    budget;                // 一次迴圈的 CPU 週期數
 } plan_t;
 
+// 直通 (BYPASS) 不做任何處理，因此也不轉換取樣率
 static uint32_t output_for(uint32_t fs)
 {
     const uint32_t want = atomic_load(&s_want_out);
-    return want ? want : fs;
+    hrtf_params_t p;
+    hrtf_engine_get_params(&p);
+    return (want && !p.bypass) ? want : fs;
 }
 
-static void configure(plan_t *p, bool stereo, uint32_t fs, bool usb, bool host_clock)
+static void configure(plan_t *p, bool stereo, uint32_t fs, uint32_t out, bool usb, bool host_clock)
 {
     static const uint16_t targets[4] = { 384, 768, 1536, 1536 };        // 立體聲：8、8、8、4 ms
-    const uint32_t out = output_for(fs), width = stereo ? AUDIO_OUT_CHANNELS : AUDIO_IN_CHANNELS;
+    const uint32_t width = stereo ? AUDIO_OUT_CHANNELS : AUDIO_IN_CHANNELS;
     ring_close(s_ring);                 // 設定期間收到的聲音不保留
     do {
         vTaskDelay(1);
@@ -257,8 +260,9 @@ static void audio_task(void *arg)
         if (stereo != p.stereo || usb != p.usb || fs != p.fs) {
             follow = true;                              // 新的連線或取樣率：重新嘗試由電腦調整
         }
-        if (stereo != p.stereo || usb != p.usb || fs != p.fs || output_for(fs) != p.out || (usb && follow) != p.host_clock) {
-            configure(&p, stereo, fs, usb, usb && follow);
+        const uint32_t want_out = output_for(fs);
+        if (stereo != p.stereo || usb != p.usb || fs != p.fs || want_out != p.out || (usb && follow) != p.host_clock) {
+            configure(&p, stereo, fs, want_out, usb, usb && follow);
             playing = dry = false;
             stray = drops = 0;
             t_write = 0;

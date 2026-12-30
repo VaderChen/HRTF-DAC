@@ -107,6 +107,7 @@ static void on_draw(lv_event_t *e)
     }
     const lv_color_t base = ui_decor_base(kind);
     const int32_t w = lv_area_get_width(&a), m = LV_MIN(r, w / 6);
+    const bool off = lv_obj_has_state(o, LV_STATE_DISABLED) && (kind == DECOR_TILE || kind == DECOR_DIAL);      // 停用的選擇按鈕：沒有主色與反光
     frame(la, &a, 0, r, ui_decor_rim(kind));
     if (kind == DECOR_WELL || kind == DECOR_DIAL) {     // 內凹：上緣在陰影裡，下緣受光
         frame(la, &a, 1, r, ui_decor_shade(base, s_light ? -22 : -70));
@@ -119,7 +120,7 @@ static void on_draw(lv_event_t *e)
         d.width = 2;
         d.center = (lv_point_t){ (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2 };
         d.radius = (uint16_t)(w / 2);
-        d.color = s_th.accent;
+        d.color = off ? ui_decor_rim(kind) : s_th.accent;
         d.start_angle = 180;
         d.end_angle = 270;
         lv_draw_arc(la, &d);
@@ -133,6 +134,9 @@ static void on_draw(lv_event_t *e)
     }
     if (kind == DECOR_PANEL || kind == DECOR_BUBBLE) {
         frame(la, &a, 4, r, lv_color_mix(s_th.text, base, 18));
+    }
+    if (off) {
+        return;
     }
     ui_decor_line(la, a.x1 + m, a.y1, w - 2 * m, false, lv_color_white(), s_light ? LV_OPA_COVER : kind == DECOR_ACTIVE ? LV_OPA_80 : LV_OPA_50);
     if (kind == DECOR_TILE) {
