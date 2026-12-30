@@ -9,11 +9,11 @@ import sys
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parent.parent / "main/ui_screen.c"
-FIELDS = "bg card track text muted accent on_accent out top warn hot".split()
+FIELDS = "bg card track text muted accent on_accent out top warn hot ready fault".split()
 # Machado 等人 (2009) 的紅色盲、綠色盲模擬，作用於線性 RGB
 CVD = [[(.152286, 1.052583, -.204868), (.114503, .786281, .099216), (-.003882, -.048116, 1.051998)],
        [(.367322, .860646, -.227968), (.280085, .672501, .047413), (-.011820, .042940, .968881)]]
-CONTRAST = [("text", "bg card track", 7), ("muted", "bg card", 4.5), ("muted", "track", 4), ("accent out top on_accent", None, 4.5), ("warn hot", "card", 3)]
+CONTRAST = [("text", "bg card track", 7), ("muted", "bg card", 4.5), ("muted", "track", 4), ("accent out top on_accent", None, 4.5), ("warn hot", "card", 3), ("ready fault", "bg", 3)]
 IDENTITY = [("accent", "out"), ("accent", "top"), ("out", "top")]
 
 
@@ -58,6 +58,7 @@ def main():
             checks += [(f"色差 {a}-{b}", diff(t[a], t[b]), 15), (f"色覺障礙 {a}-{b}", min(diff(t[a], t[b], m) for m in CVD), 8)]
         for s in ("warn", "hot"):
             checks += [(f"色差 {s}-{k}", diff(t[s], t[k]), 15) for k in ("accent", "out", "top")]
+        checks += [("色差 ready-fault", diff(t["ready"], t["fault"]), 15), ("色覺障礙 ready-fault", min(diff(t["ready"], t["fault"], m) for m in CVD), 6)]     # 旁邊的文字也會說明狀態
         checks.append(("色差 warn-hot", diff(t["warn"], t["hot"]), 12))
         failed = [f"{n} {v:.1f} < {low}" for n, v, low in checks if v < low]
         bad += len(failed)

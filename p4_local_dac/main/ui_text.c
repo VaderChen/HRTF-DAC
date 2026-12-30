@@ -38,8 +38,7 @@ static const char *const s_text[T_COUNT][LANG_COUNT] = {
     [T_PROFILE_0 + 4] = { "HD Std", "HD 標準", "HD 标准", "HD 標準", "HD 표준", "HD Std", "HD Std", "HD Estándar" },
     [T_PROFILE_0 + 5] = { "HD Large", "HD 大耳", "HD 大耳", "HD 大耳", "HD 큰 귀", "HD Groß", "HD Grande", "HD Grande" },
     [T_PROFILE_0 + 6] = { "Spherical", "球形頭", "球形头", "球体", "구형", "Kugel", "Sphérique", "Esférico" },
-    [T_PROFILE_0 + 7] = { "Over-Ear", "耳罩式", "头戴式", "オーバーイヤー", "오버이어", "Over-Ear", "Over-Ear", "Over-Ear" },
-    [T_PROFILE_0 + 8] = { "Over-Ear+", "耳罩式+", "头戴式+", "オーバーイヤー+", "오버이어+", "Over-Ear+", "Over-Ear+", "Over-Ear+" },
+    [T_PROFILE_0 + 7] = { "For Over-Ear", "耳罩式專用", "头戴式专用", "耳覆い型専用", "오버이어 전용", "Für Over-Ear", "Pour Over-Ear", "Para Over-Ear" },
 
     [T_ROOM]       = { "ROOM", "房間", "房间", "部屋", "공간", "RAUM", "PIÈCE", "SALA" },
     [T_ROOM_0]     = { "Off", "關閉", "关闭", "オフ", "끄기", "Aus", "Aucune", "Ninguna" },
@@ -63,8 +62,6 @@ static const char *const s_text[T_COUNT][LANG_COUNT] = {
     [T_NO_WIFI]   = { "Wi-Fi not connected", "Wi-Fi 未連接", "Wi-Fi 未连接", "Wi-Fi 未接続", "Wi-Fi 연결 안 됨", "WLAN nicht verbunden", "Wi-Fi non connecté", "Wi-Fi no conectado" },
     [T_NEED_HS]   = { "Needs USB 2.0 HS port", "需要 USB 2.0 高速埠", "需要 USB 2.0 高速端口", "USB 2.0 HS 端子が必要", "USB 2.0 HS 포트 필요", "USB-2.0-HS-Port nötig", "Port USB 2.0 HS requis", "Requiere USB 2.0 HS" },
     [T_MUTED_PC]  = { "Muted by computer", "電腦已靜音", "电脑已静音", "PC でミュート中", "컴퓨터에서 음소거", "Vom PC stummgeschaltet", "Muet (ordinateur)", "Silenciado en el PC" },
-    [T_PLAYING]   = { "Playing", "播放中", "播放中", "再生中", "재생 중", "Wiedergabe", "Lecture", "Reproduciendo" },
-    [T_READY]     = { "Ready", "就緒", "就绪", "準備完了", "준비됨", "Bereit", "Prêt", "Listo" },
 
     [T_DRIFT]    = { "drift %d ppm", "時脈差 %d ppm", "时钟差 %d ppm", "クロック差 %d ppm", "클럭 차 %d ppm", "Drift %d ppm", "dérive %d ppm", "deriva %d ppm" },
     [T_LIMITER]  = { "limiter -%d.%d dB", "限幅 -%d.%d dB", "限幅 -%d.%d dB", "リミッター -%d.%d dB", "리미터 -%d.%d dB", "Limiter -%d.%d dB", "limiteur -%d.%d dB", "limitador -%d.%d dB" },

@@ -46,6 +46,29 @@ static lv_obj_t *find_text(lv_obj_t *o, const char *text)
     return NULL;
 }
 
+// 右上角的狀態文字
+static lv_obj_t *status_label(void)
+{
+    for (uint32_t i = 0; i < lv_obj_get_child_count(lv_screen_active()); i++) {
+        lv_obj_t *o = lv_obj_get_child(lv_screen_active(), (int32_t)i);
+        if (lv_obj_check_type(o, &lv_label_class) && strstr(lv_label_get_text(o), " kHz / ")) return o;
+    }
+    return NULL;
+}
+static bool status_has(const char *text)
+{
+    const lv_obj_t *o = status_label();
+    return o && strstr(lv_label_get_text(o), text);
+}
+static int32_t status_gap(void)     // 狀態文字與標題的距離，兩者之間還要放下 22 px 的燈號
+{
+    lv_area_t a, b;
+    lv_obj_update_layout(lv_screen_active());
+    lv_obj_get_coords(find_text(lv_screen_active(), "HRTF DAC"), &a);
+    lv_obj_get_coords(status_label(), &b);
+    return b.x1 - a.x2;
+}
+
 static bool bubble_open(void) { return lv_obj_get_child_count(lv_layer_top()) != 0; }
 
 static void swipe_text(const char *text, int32_t dx, const ui_model_t *m)      // 泡泡開啟時只找泡泡內的文字
@@ -166,6 +189,18 @@ int main(int argc, char **argv)
     touch(lv_display_get_horizontal_resolution(NULL) / 2, lv_display_get_vertical_resolution(NULL) / 2, 0, &a);
     tap_text(mode, &a); tap_text(ui_text(prefs.lang, T_BYPASS), &a); hrtf_engine_get_params(&p); CHECK(p.layout == HRTF_LAYOUT_AIRPLAY && p.bypass);     // BYPASS 沿用來源
     tap_text(mode, &a); tap_text("7.1.4", &m); hrtf_engine_get_params(&p); CHECK(p.layout == HRTF_LAYOUT_714 && !p.bypass && lv_obj_get_child_count(lv_layer_top()) == 0);
+
+    // 右上角的聲道數：播放時為有聲音的聲道，其餘時候為格式的聲道數
+    ui_model_t c = m;
+    c.playing = false; run(1, &c); CHECK(status_has("48 kHz / 12 ch"));
+    c.playing = true; c.rate = 44100; run(1, &c); CHECK(status_has("44.1 kHz / 12 ch")); CHECK(status_gap() >= 32);
+    memset(c.in_peak + 2, 0, sizeof(c.in_peak) - 2 * sizeof(float));
+    run(890, &c); CHECK(status_has("/ 12 ch")); run(20, &c); CHECK(status_has("/ 2 ch"));                  // 安靜 30 秒的聲道不再計入
+    memset(c.in_peak, 0, sizeof(c.in_peak)); run(200, &c); CHECK(status_has("/ 2 ch"));                    // 全部安靜時維持
+    c.in_peak[0] = 0.1f; run(1, &c); CHECK(status_has("/ 1 ch"));                                          // 換了內容
+    c.playing = false; run(1, &c); CHECK(status_has("/ 12 ch"));
+    c.playing = true; memset(c.in_peak, 0, sizeof(c.in_peak)); run(1, &c); CHECK(status_has("/ 12 ch"));   // 重新開始，還沒有聲音
+    c.usb_mounted = false; shot(dir, "no_usb", &c); CHECK(!status_label());
 
     // 電平只重畫變動的部分，結果要與整頁重畫相同
     static uint8_t partial[sizeof(s_fb)];

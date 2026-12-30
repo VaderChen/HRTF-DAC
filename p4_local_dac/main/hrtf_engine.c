@@ -174,7 +174,7 @@ uint32_t hrtf_layout_channels(uint32_t l)
 
 const char *hrtf_profile_name(uint32_t p)
 {
-    static const char *const n[] = { "Natural", "Music", "Measured", "Large Ear", "HD Std", "HD Large", "Spherical", "Over-Ear", "Over-Ear+" };
+    static const char *const n[] = { "Natural", "Music", "Measured", "Large Ear", "HD Std", "HD Large", "Spherical", "Over-Ear" };
     return p < HRTF_PROFILE_COUNT ? n[p] : "?";
 }
 

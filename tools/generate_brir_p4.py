@@ -13,11 +13,10 @@ ESP32-P4 版 (p4_local_dac) 雙耳房間脈衝響應 (BRIR) 資料產生器
   4. 可選的音色校正：左右耳套用同一條增益曲線，保留 ILD / ITD，只壓低整體頻譜染色。
   5. 另外收錄 S3 版的三種 224-tap 算法 (直達音濾波)，與 P4 版 Profile 共用房間模型，供實機切換比較。
   6. 早期反射由鏡像聲源法計算，每一道反射都用「它自己入射方向」的 KEMAR 實測 HRTF 濾波。
-  7. Over-Ear (耳罩式耳機)：聲音會再經過聆聽者自己的耳廓，因此去掉 KEMAR 的耳廓細節，只留 ITD 與平滑的 ILD，
-     直達音與早期反射都使用這種 HRTF，並另存一組早期反射。
-  8. 天花板聲道 (7.1.4) 有自己的直達音與前 10.7 ms 的反射。
-  9. Over-Ear+：Over-Ear 的改良版，依據見 reports/ 的研究報告
+  7. 天花板聲道 (7.1.4) 有自己的直達音與前 10.7 ms 的反射。
+  8. Over-Ear (耳罩式耳機專用)：聲音會再經過聆聽者自己的耳廓，因此不直接使用 KEMAR 的耳廓細節，並另存一組早期反射
        - 以「正前方」為基準：前方音色維持平坦，側、後、高處只加上「與正前方的頻譜差異」，分得出前後與高低
+       - 反射只留 ITD 與平滑的 ILD
        - 前方直達音在 7 kHz 做凹陷 (這個頻帶愈強，聲音聽起來愈高)
        - 反射改為 200 Hz 高通、部分散射、逐聲道修正染色，直達 / 殘響比與殘響時間重新設定
        - 左右喇叭合成的中間聲音另作音色修正 (執行期 center_eq.c，這裡只計算參數)
@@ -69,14 +68,12 @@ TOPS = [("TFL", -45.0, 0.3), ("TFR", 45.0, 0.3), ("TBL", -135.0, 0.3), ("TBR", 1
 TOP_EL = 40.0
 TOP_ER_TAPS = 512
 
-# Over-Ear+
-PLUS_NAME = "Over-Ear+"
-PLUS_DIP = (7000.0, 3.0, -6.0)      # 前方三聲道直達音的凹陷：頻率、Q、dB
-PLUS_ER_HP = 200.0                  # 反射與殘響的高通
-PLUS_FC_ER = 1.43                   # 執行期中央聲道的反射固定乘以 0.7，這裡補回：太乾的正前方聲音會縮回頭內
+OVER_EAR_DIP = (7000.0, 3.0, -6.0)      # 前方三聲道直達音的凹陷：頻率、Q、dB
+OVER_EAR_ER_HP = 200.0                  # 反射與殘響的高通
+OVER_EAR_FC_ER = 1.43                   # 執行期中央聲道的反射固定乘以 0.7，這裡補回：太乾的正前方聲音會縮回頭內
 # 房間：(RT60, 反射 / 直達 dB, 晚期殘響 / 直達 dB)，五個聲道的平均能量比
 # 文獻：正前方聲音的直達 / 殘響比到 11 dB 左右就不再明確位於頭外；人聲偏好較乾
-PLUS_ROOMS = {"Studio": (0.25, -9.5, -14.0), "Cinema": (0.32, -7.5, -10.5), "Hall": (0.90, -6.5, -7.0)}
+OVER_EAR_ROOMS = {"Studio": (0.25, -9.5, -14.0), "Cinema": (0.32, -7.5, -10.5), "Hall": (0.90, -6.5, -7.0)}
 
 # S3 版的 224-tap 算法 (接在 PROFILES 之後，順序與 hrtf_profile_t 一致)；128-tap 的 DF+ / DF Raw 不收錄
 S3_NAMES = ["HD Std", "HD Large", "Spherical"]
@@ -570,7 +567,7 @@ def full_spectra(direct, toa, f):
 
 
 def tune_room(er, direct, toa, fs_f, target_db: float):
-    """Over-Ear+ 的反射：總量調到目標比例，並逐聲道修正 1/3 八度的染色。
+    """Over-Ear 的反射：總量調到目標比例，並逐聲道修正 1/3 八度的染色。
     反射與直達音相加後 T(g) = D + g·C + g²·A，每個頻率找出讓 T 最接近「直達音加上平滑反射量」的 g"""
     f = fs_f
     d = full_spectra(direct, toa, f)
@@ -635,13 +632,12 @@ def main() -> None:
     head_only, front_ref = HeadOnlySet(sets["L"]), FrontRefSet(sets["L"])
     raw = kemar["L"]
     built = [build_direct(sets[pinna], alpha) for _, pinna, alpha in PROFILES] + build_s3(args.kemar_dir)
-    built.append(build_direct(head_only, 0.0, channels=OVER_EAR_CHANNELS))
-    built.append(build_direct(front_ref, 0.0, channels=OVER_EAR_CHANNELS, raw=raw, dip=PLUS_DIP))
-    names = [n for n, _, _ in PROFILES] + S3_NAMES + [OVER_EAR_NAME, PLUS_NAME]
-    er_set = [{OVER_EAR_NAME: 1, PLUS_NAME: 2}.get(n, 0) for n in names]       # 每個 Profile 使用哪一組早期反射
-    # 天花板聲道：KEMAR 系列用各自的耳廓；S3 算法沒有高度資料，以 P4 版的濾波器代替；Over-Ear 系列以正前方為基準
+    built.append(build_direct(front_ref, 0.0, channels=OVER_EAR_CHANNELS, raw=raw, dip=OVER_EAR_DIP))
+    names = [n for n, _, _ in PROFILES] + S3_NAMES + [OVER_EAR_NAME]
+    er_set = [int(n == OVER_EAR_NAME) for n in names]       # 每個 Profile 使用哪一組早期反射
+    # 天花板聲道：KEMAR 系列用各自的耳廓；S3 算法沒有高度資料，以 P4 版的濾波器代替；Over-Ear 以正前方為基準
     tops = [(sets[pinna], min(alpha, 0.5)) for _, pinna, alpha in PROFILES]
-    tops += [(sets["L"], 0.5), (sets["R"], 0.5), (sets["L"], 0.5), (front_ref, 0.0), (front_ref, 0.0)]
+    tops += [(sets["L"], 0.5), (sets["R"], 0.5), (sets["L"], 0.5), (front_ref, 0.0)]
     for name, (irs, toa), (hs, alpha) in zip(names, built, tops):
         # 響度正規化：五個聲道的平均雙耳功率 = 1
         p = np.mean([pink_power(irs[c], FS_SRC) for c in range(N_REF)])
@@ -653,7 +649,7 @@ def main() -> None:
         top_toas.append(t_toa)
         itd = np.concatenate([toa[:, 1] - toa[:, 0], t_toa[:, 1] - t_toa[:, 0]]) * 1e6
         print(f"[profile {name:9s}] ITD(us) " + " ".join(f"{n}={v:+.0f}" for (n, *_), v in zip(CHANNELS + TOPS, itd)))
-    plus = names.index(PLUS_NAME)
+    over = names.index(OVER_EAR_NAME)
 
     ers, top_ers, room_info = [], [], []
     def soft_ceiling(room):
@@ -661,17 +657,16 @@ def main() -> None:
         return dict(room, walls=dict(room["walls"], z1=(lo * OVER_EAR_CEILING[0], hi * OVER_EAR_CEILING[1])))
     er_jobs = [(0, sets["L"], i, room, CHANNELS) for i, room in enumerate(ROOMS)]
     er_jobs += [(1, head_only, i, soft_ceiling(room), OVER_EAR_CHANNELS) for i, room in enumerate(ROOMS)]
-    er_jobs += [(2, head_only, i, soft_ceiling(room), OVER_EAR_CHANNELS) for i, room in enumerate(ROOMS)]
     for kind, hs, i, room, channels in er_jobs:
-        opt = dict(hp_hz=PLUS_ER_HP, scatter=True) if kind == 2 else {}
+        opt = dict(hp_hz=OVER_EAR_ER_HP, scatter=True) if kind == 1 else {}
         # 多算 12 ms 供衰減斜率與晚期能量估計，輸出時再截斷
         er = build_er(hs, room, (ER_TAPS - 40) / max(RATES) + 0.012, seed=20 + i, channels=channels, **opt)
         top_er = build_er(hs, room, (TOP_ER_TAPS - 40) / min(RATES), seed=40 + i, channels=TOPS, el_deg=TOP_EL, **opt)
-        if kind == 2:
-            rt60, t_er, t_late = PLUS_ROOMS[room["name"]]
-            er = tune_room(er, direct[plus], toas[plus], hs.freqs, t_er)
-            top_er = tune_room(top_er, top_direct[plus], top_toas[plus], hs.freqs, t_er)
-            er[2] *= PLUS_FC_ER
+        if kind == 1:
+            rt60, t_er, t_late = OVER_EAR_ROOMS[room["name"]]
+            er = tune_room(er, direct[over], toas[over], hs.freqs, t_er)
+            top_er = tune_room(top_er, top_direct[over], top_toas[over], hs.freqs, t_er)
+            er[2] *= OVER_EAR_FC_ER
         e = [pink_power(er[c, :, :4096], FS_SRC) for c in range(len(CHANNELS))]
         print(f"[room {room['name']:7s}] 早期反射 / 直達 (dB): " +
               " ".join(f"{n}={10 * math.log10(v):+.1f}" for (n, *_), v in zip(CHANNELS, e)))
@@ -683,20 +678,20 @@ def main() -> None:
             return float(np.mean([np.sum(er[c, e2, a:b] ** 2) for c in range(N_REF) for e2 in range(2)]) / (t1 - t0))
         d1, d2 = density(0.012, 0.022), density(0.026, 0.036)
         slope = 6.0 * 0.014 / math.log10(d1 / d2) if d1 > d2 else float("inf")
-        rt = rt60 if kind == 2 else room["rt60"]
+        rt = rt60 if kind == 1 else room["rt60"]
         rho0 = density(0.016, 0.026) * 10 ** (6.0 * 0.021 / rt)
         tail = 10 ** (-6.0 * 0.028 / rt) * rt / 13.8155                # 28 ms 之後的能量 = rho0 x tail
-        if kind == 2:
+        if kind == 1:
             print(f"    晚期殘響設定與反射銜接差 {t_late - 10 * math.log10(rho0 * tail):+.1f} dB")
             rho0 = 10 ** (t_late / 10) / tail
         e_er = float(np.mean(e[:N_REF]))
         e_late = rho0 * tail
-        room_info.append((rt, rho0, e_er, e_late, PLUS_ER_HP if kind == 2 else 0.0))
+        room_info.append((rt, rho0, e_er, e_late, OVER_EAR_ER_HP if kind == 1 else 0.0))
         print(f"    鏡像聲源衰減 RT60 估計 {slope:.2f} s (設定 {rt} s)，晚期殘響 / 直達 {10 * math.log10(e_late):+.1f} dB")
 
     center = np.zeros((len(names), 5))
     center[:, 0], center[:, 2], center[:, 3] = 500.0, 2000.0, 1.0       # 增益 0 dB = 停用
-    center[plus] = fit_center(direct[plus], toas[plus], ers[2 * len(ROOMS)], sets["L"].freqs)
+    center[over] = fit_center(direct[over], toas[over], ers[len(ROOMS)], sets["L"].freqs)
 
     coh = sets["L"].diffuse_coherence()
     f = sets["L"].freqs

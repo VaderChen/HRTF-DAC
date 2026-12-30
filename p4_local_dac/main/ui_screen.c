@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 #include "hrtf_engine.h"
 #include "ui_decor.h"
 #include "ui_font.h"
@@ -13,18 +14,18 @@
 
 // ---- 配色 ----
 typedef struct {
-    uint32_t bg, card, track, text, muted, accent, on_accent, out, top, warn, hot;
+    uint32_t bg, card, track, text, muted, accent, on_accent, out, top, warn, hot, ready, fault;
 } theme_t;
 
 // 每種配色取自一家公開的設計系統，主色、輸出色、天花板色依色相關係挑選。
 // 文字對比、三種聲道色彼此的色差 (含紅綠色覺障礙) 由 test_host/check_themes.py 檢查，修改後請重新執行
 static const theme_t s_themes[] = {
-    { 0xF2F2F7, 0xFFFFFF, 0xE5E5EA, 0x161616, 0x6C6C70, 0x1E6EF4, 0xFFFFFF, 0x008932, 0xB02FC2, 0xB28600, 0xE9152D },   // 明亮：Apple，藍、綠、紫
-    { 0xDCEDC8, 0xF1F8E9, 0xC8E6C9, 0x3E2723, 0x6D4C41, 0x2E7D32, 0xFFFFFF, 0x5D4037, 0x01579B, 0xE65100, 0xB71C1C },   // 自然：Material，葉綠、土褐、天藍
-    { 0x061727, 0x012749, 0x003A6D, 0xF2F4F8, 0xA2A9B0, 0x4589FF, 0x001141, 0x08BDBA, 0xD4BBFF, 0xF1C21B, 0xFA4D56 },   // 深邃：IBM Carbon，藍的鄰近色
-    { 0x272525, 0x3C3838, 0x565151, 0xF7F3F2, 0xCAC5C4, 0xFFCCBC, 0x3E2723, 0x4DB6AC, 0xBE95FF, 0xD2A106, 0xEF5350 },   // 舒適：Carbon 暖灰與 Material，蜜桃與藍綠互補
-    { 0x1C0F30, 0x31135E, 0x491D8B, 0xF6F2FF, 0xD4BBFF, 0xFF7EB6, 0x2A0A18, 0x33B1FF, 0x42BE65, 0xFDDC69, 0xFF832B },   // 霓虹：IBM Carbon，粉紅、藍、綠三分色
-    { 0x0D1117, 0x151B23, 0x293038, 0xF0F6FC, 0x9198A1, 0x46C144, 0x010409, 0xA3D3FF, 0xB687F7, 0xEDB431, 0xEB3342 },   // 極客：GitHub Primer，終端機綠
+    { 0xF2F2F7, 0xFFFFFF, 0xE5E5EA, 0x161616, 0x6C6C70, 0x1E6EF4, 0xFFFFFF, 0x008932, 0xB02FC2, 0xB28600, 0xE9152D, 0x008932, 0xE9152D },   // 明亮：Apple，藍、綠、紫
+    { 0xDCEDC8, 0xF1F8E9, 0xC8E6C9, 0x3E2723, 0x6D4C41, 0x2E7D32, 0xFFFFFF, 0x5D4037, 0x01579B, 0xE65100, 0xB71C1C, 0x388E3C, 0xB71C1C },   // 自然：Material，葉綠、土褐、天藍
+    { 0x061727, 0x012749, 0x003A6D, 0xF2F4F8, 0xA2A9B0, 0x4589FF, 0x001141, 0x08BDBA, 0xD4BBFF, 0xF1C21B, 0xFA4D56, 0x6FDC8C, 0xFA4D56 },   // 深邃：IBM Carbon，藍的鄰近色
+    { 0x272525, 0x3C3838, 0x565151, 0xF7F3F2, 0xCAC5C4, 0xFFCCBC, 0x3E2723, 0x4DB6AC, 0xBE95FF, 0xD2A106, 0xEF5350, 0x81C784, 0xEF5350 },   // 舒適：Carbon 暖灰與 Material，蜜桃與藍綠互補
+    { 0x1C0F30, 0x31135E, 0x491D8B, 0xF6F2FF, 0xD4BBFF, 0xFF7EB6, 0x2A0A18, 0x33B1FF, 0x42BE65, 0xFDDC69, 0xFF832B, 0x6FDC8C, 0xFA4D56 },   // 霓虹：IBM Carbon，粉紅、藍、綠三分色
+    { 0x0D1117, 0x151B23, 0x293038, 0xF0F6FC, 0x9198A1, 0x46C144, 0x010409, 0xA3D3FF, 0xB687F7, 0xEDB431, 0xEB3342, 0x46C144, 0xEB3342 },   // 極客：GitHub Primer，終端機綠
 };
 #define THEMES      (sizeof(s_themes) / sizeof(s_themes[0]))
 _Static_assert(THEMES == T_THEME_LAST - T_THEME_0 + 1, "every theme needs a name in ui_text.c");
@@ -42,6 +43,8 @@ static lv_color_t theme_color(uint32_t hex) { return ui_decor_snap(lv_color_hex(
 #define C_TOP       theme_color(s_th->top)     // 天花板聲道
 #define C_WARN      theme_color(s_th->warn)
 #define C_HOT       theme_color(s_th->hot)
+#define C_READY     theme_color(s_th->ready)   // 右上角的燈號：綠燈可以播放，紅燈還不行
+#define C_FAULT     theme_color(s_th->fault)
 
 // ---- 語言與字型：內建 Montserrat，缺字時改用 ui_font_extra ----
 static ui_prefs_t s_prefs;
@@ -765,8 +768,8 @@ static void build(void)
     lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_set_pos(label(scr, "HRTF DAC", &lv_font_montserrat_28, C_TEXT), PAD + 4, s_pl->title_y);
-    s_status = label(scr, "", &s_f16, C_MUTED);
-    s_led = panel(scr, 0, 0, 8, 8, C_MUTED, LV_RADIUS_CIRCLE);
+    s_status = label(scr, "", &s_f16, C_TEXT);
+    s_led = panel(scr, 0, 0, 12, 12, C_FAULT, LV_RADIUS_CIRCLE);
 
     for (int i = 0; i < PAGES; i++) {
         s_page[i] = panel(scr, s_pl->page.x, s_pl->page.y, s_pl->page.w, s_pl->page.h, C_BG, 0);
@@ -857,6 +860,38 @@ static void sync_volume(float db)
 void ui_screen_set_volume_handler(void (*set)(float db)) { s_set_volume = set; }
 void ui_screen_set_prefs_handler(void (*changed)(const ui_prefs_t *prefs)) { s_prefs_changed = changed; }
 
+// 來源的聲道數。電腦一律送出整個格式 (例如 7.1 固定 8 聲道)，因此播放時計算實際有聲音的聲道；
+// 還沒有聲音時為格式的聲道數。重低音與環繞常有安靜的段落，保留 30 秒；全部安靜 1 秒後再有聲音，視為換了內容而重新計算
+static uint32_t source_channels(const ui_model_t *m, uint32_t total)
+{
+    enum { HOLD = 900, GAP = 30 };              // x 33 ms
+    static uint16_t hold[AUDIO_IN_CHANNELS], quiet;
+    static uint8_t  seen, last_total;
+    if (!m->playing || total != last_total) {
+        memset(hold, 0, sizeof(hold));
+        seen = 0;
+        last_total = (uint8_t)total;
+    }
+    bool sound = false;
+    for (uint32_t c = 0; c < total; c++) {
+        sound |= m->in_peak[c] > 1.0e-4f;       // -80 dBFS
+    }
+    if (!m->playing || !sound) {
+        quiet = (uint16_t)LV_MIN(quiet + 1, GAP);
+        return seen ? seen : total;
+    }
+    if (quiet == GAP) {
+        memset(hold, 0, sizeof(hold));
+    }
+    quiet = 0;
+    seen = 0;
+    for (uint32_t c = 0; c < total; c++) {
+        hold[c] = m->in_peak[c] > 1.0e-4f ? HOLD : (uint16_t)(hold[c] - (hold[c] != 0U));
+        seen += hold[c] != 0U;
+    }
+    return seen;
+}
+
 void ui_screen_update(const ui_model_t *m)
 {
     char t[128];
@@ -884,25 +919,24 @@ void ui_screen_update(const ui_model_t *m)
     };
     ui_wifi_card_update(m->airplay ? &m->wifi : NULL, &card);
 
-    lv_color_t col = C_MUTED;
+    // 綠燈時右邊是取樣率與聲道數，紅燈時是還不能播放的原因
+    const uint32_t ch = source_channels(m, hrtf_layout_channels(s_shown.layout));
+    bool ready = false;
     if (!m->airplay && m->switching) {
         lv_snprintf(t, sizeof(t), TR(T_SWITCHING), hrtf_layout_name(s_shown.layout));
-        col = C_WARN;
     } else if (m->airplay ? m->wifi.state != WIFI_ST_CONNECTED : !m->usb_mounted) {
         lv_snprintf(t, sizeof(t), "%s", TR(m->airplay ? T_NO_WIFI : T_NO_USB));
     } else if (!m->airplay && !m->usb_high_speed) {
         lv_snprintf(t, sizeof(t), "%s", TR(T_NEED_HS));
-        col = C_WARN;
     } else if (m->host_mute) {
         lv_snprintf(t, sizeof(t), "%s", TR(m->airplay ? T_MUTE : T_MUTED_PC));
-        col = C_WARN;
     } else {
-        lv_snprintf(t, sizeof(t), "%s kHz  %s", m->rate == AUDIO_RATE_48K ? "48" : "44.1", TR(m->playing ? T_PLAYING : T_READY));
-        col = m->playing ? C_ACCENT : C_MUTED;
+        lv_snprintf(t, sizeof(t), "%s kHz / %u ch", m->rate == AUDIO_RATE_48K ? "48" : "44.1", (unsigned)ch);
+        ready = true;
     }
     if (lv_strcmp(lv_label_get_text(s_status), t) != 0) {
+        const lv_color_t col = ready ? C_READY : C_FAULT;
         lv_label_set_text(s_status, t);
-        lv_obj_set_style_text_color(s_status, lv_color_eq(col, C_MUTED) ? C_MUTED : C_TEXT, 0);     // 狀態由燈號的顏色表示
         lv_obj_align(s_status, LV_ALIGN_TOP_RIGHT, -(PAD + 4), s_pl->title_y + 8);
         lv_obj_align_to(s_led, s_status, LV_ALIGN_OUT_LEFT_MID, -10, 0);
         lv_obj_set_style_bg_color(s_led, col, 0);

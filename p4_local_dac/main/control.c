@@ -28,7 +28,7 @@ static const char *TAG = "ctrl";
 #define NVS_NS          "hrtf"
 #define NVS_KEY         "params"
 #define NVS_KEY_UI      "ui"        // 由低位元組起：語言、配色、首頁視覺化、畫面方向
-#define SETTINGS_VER    3U          // 第 2 版沒有 height_db，其餘相同
+#define SETTINGS_VER    4U          // 第 2 版沒有 height_db；第 3 版以前 7、8 號分別是舊的 Over-Ear 與 Over-Ear+，現在只有 7 號
 #define SAVE_DELAY_US   3000000     // 最後一次調整 3 秒後才寫入，避免拖動滑桿時反覆抹寫
 #define SAVE_FORCE_US   30000000    // 寫入 Flash 會暫停 CPU：播放中先等待，最長延後 30 秒
 
@@ -81,8 +81,11 @@ void control_load_settings(void)
         size_t len = sizeof(s);
         memset(&s, 0, sizeof(s));           // 第 2 版較短，缺少的欄位為 0
         if (nvs_get_blob(h, NVS_KEY, &s, &len) == ESP_OK &&
-            ((len == sizeof(s) && s.version == SETTINGS_VER) || (len == offsetof(settings_t, p.height_db) && s.version == 2U))) {
+            ((len == sizeof(s) && (s.version == SETTINGS_VER || s.version == 3U)) || (len == offsetof(settings_t, p.height_db) && s.version == 2U))) {
             p = s.p;
+            if (s.version < 4U && p.profile == 8U) {
+                p.profile = HRTF_PROFILE_OVER_EAR;
+            }
             p.bypass = false;               // A/B 比較用的暫時狀態，開機一律回到 HRTF
             p.volume_db = 0.0f;             // 音量與電腦共用，由電腦記住
             if (p.layout == HRTF_LAYOUT_AIRPLAY && last_run_crashed()) {

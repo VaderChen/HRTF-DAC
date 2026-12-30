@@ -24,8 +24,9 @@ typedef enum {
     HRTF_PROFILE_S3_HD_STD,     // KEMAR Ultra-HD Std
     HRTF_PROFILE_S3_HD_LARGE,   // KEMAR Ultra-HD Large
     HRTF_PROFILE_S3_SPHERICAL,  // Spherical Hi-Fi Ultra
-    HRTF_PROFILE_OVER_EAR,      // 耳罩式耳機：去掉 KEMAR 耳廓細節，由聆聽者自己的耳廓提供；前方喇叭 ±22 度
-    HRTF_PROFILE_OVER_EAR_PLUS, // Over-Ear 改良版：前後差別、較自然的房間、降低前方高度、修正左右喇叭合成的中間聲音
+    // 耳罩式耳機專用：前方不加 KEMAR 耳廓細節，由聆聽者自己的耳廓提供，其他方向只加上與正前方的差別；
+    // 前方喇叭 ±22 度並降低高度，另有自己的房間，並修正左右喇叭合成的中間聲音
+    HRTF_PROFILE_OVER_EAR,
     HRTF_PROFILE_COUNT
 } hrtf_profile_t;
 

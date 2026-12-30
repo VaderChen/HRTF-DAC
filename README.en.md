@@ -32,7 +32,7 @@ This repository holds two independent firmware versions. Build the one that matc
 | Board | Arduino Nano ESP32 | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 |
 | USB input | 5.1, 16-bit / 44.1 kHz | 5.1 / 7.1 switchable, 24-bit / 44.1 and 48 kHz |
 | AirPlay | No | Stereo, over the on-board Wi-Fi (not yet verified on hardware; you must supply one Apple interop file yourself, see the P4 README) |
-| HRTF filters | Up to 224 taps, 5 models | 1536 taps (early reflections included), 9 profiles |
+| HRTF filters | Up to 224 taps, 5 models | 1536 taps (early reflections included), 8 profiles |
 | Display | 128×64 OLED (optional) | 4.3" touchscreen (on board) |
 | DAC | PCM5102A, or direct PDM output without a DAC | PCM5102A |
 | Toolchain | PlatformIO or ESP-IDF | ESP-IDF 6.1 or later |
