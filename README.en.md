@@ -5,6 +5,11 @@
 Turn an **Arduino Nano ESP32 (ESP32-S3)** into a driverless **5.1-channel USB Audio Class 2.0 (UAC2) sound card (44.1 kHz / 16-bit)** with real-time on-chip **10 × up-to-224-tap multi-profile HRTF binaural convolution + 4×4 Householder FDN room reverb** accelerated by `esp-dsp` (default Ultra-HD tier dynamically harnesses **>90% Core 1 DSP compute**, while preserving the classic 128-tap mode). Includes both a **local PCM5102A DAC + 128×64 I2C OLED dashboard** build and a **dual-board lossless Wi-Fi UDP audio** extension.
 
 <p align="center">
+  <a href="assets/p4_demo.mp4"><img src="assets/p4_demo.webp" alt="Screen recording of the ESP32-P4 version: 7.1.4 content and five visualizations" width="360"></a>
+  <br><sub>Recorded from the ESP32-P4 device while it plays 7.1.4 content: level meters, spectrum, waveform, sound field and stereo phase (screen in Traditional Chinese). <a href="assets/p4_demo.mp4">Watch the full video</a> (25 s, no sound)</sub>
+</p>
+
+<p align="center">
   <img src="assets/macos_51_setup.jpg" alt="macOS Audio MIDI Setup recognizing ESP32 5.1 HRTF Audio as 5.1 Surround" width="540">
 </p>
 
@@ -30,7 +35,7 @@ This repository holds two independent firmware versions. Build the one that matc
 | | ESP32-S3 (`std_local_dac`) | ESP32-P4 (`p4_local_dac`) |
 | :--- | :--- | :--- |
 | Board | Arduino Nano ESP32 | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 |
-| USB input | 5.1, 16-bit / 44.1 kHz | 5.1 / 7.1 switchable, 24-bit / 44.1 and 48 kHz |
+| USB input | 5.1, 16-bit / 44.1 kHz | 5.1 / 7.1 / 7.1.4 (experimental), switchable, 24-bit / 44.1 and 48 kHz |
 | AirPlay | No | Stereo, over the on-board Wi-Fi (not yet verified on hardware; you must supply one Apple interop file yourself, see the P4 README) |
 | HRTF filters | Up to 224 taps, 5 models | 1536 taps (early reflections included), 8 profiles |
 | Display | 128×64 OLED (optional) | 4.3" touchscreen (on board) |
@@ -44,6 +49,25 @@ This repository holds two independent firmware versions. Build the one that matc
 ```
 
 `build.sh` runs on macOS and Linux. The rest of this page covers the ESP32-S3 version. For the ESP32-P4 version, see [p4_local_dac/README.md](p4_local_dac/README.md) (Traditional Chinese) and its [wiring diagram](p4_local_dac/hardware/wiring_diagram.svg).
+
+## ESP32-P4 Screens
+
+<p align="center">
+  <img src="p4_local_dac/hardware/features.en.png" alt="Choosing a mode, choosing a profile, tuning the sound, choosing a theme" width="900">
+  <br><sub>Left to right: choosing a mode, choosing a profile, tuning the sound, choosing a theme</sub>
+</p>
+
+- **Buttons and pop-up menus:** tap a button to open its menu, or swipe the button to step to the next option.
+- **Channel count and status light:** the top right shows how many channels carry sound right now. Green means ready to play; when the light is red, the reason is shown.
+- **Sound tuning:** room, ambience, head size, front height, width, channel levels, bass and treble. You hear each change immediately.
+- **Appearance:** five visualizations, six themes, eight languages and four screen orientations.
+
+<p align="center">
+  <img src="p4_local_dac/hardware/landscape.en.png" alt="Landscape layout: main page and tuning page" width="900">
+  <br><sub>Main and tuning pages in landscape</sub>
+</p>
+
+These menu and landscape images were rendered on a computer with the same UI code as the firmware. See [p4_local_dac/README.md](p4_local_dac/README.md) (Traditional Chinese) for details.
 
 ## Repository Layout
 

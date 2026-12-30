@@ -5,6 +5,11 @@
 **Arduino Nano ESP32 (ESP32-S3)** をドライバ不要の **5.1ch USB オーディオデバイス (UAC2, 44.1 kHz / 16-bit)** として動作させ、`esp-dsp` のハードウェア最適化により **最大 224-tap × 10 本のマルチプロファイル HRTF 畳み込み + 4×4 Householder FDN 空間残響** をリアルタイム実行し（標準の Ultra-HD モードで Core 1 演算能力の **90% 以上**を引き出しつつ、従来の 128-tap クラシックモードも保持）、自然な頭外 3D 立体音響の 2ch ステレオへダウンミックスするファームウェアです。**ローカル PCM5102A DAC + 128×64 I2C OLED メーター版** と **2 台構成の Wi-Fi ロスレス伝送版** の両方を収録しています。
 
 <p align="center">
+  <a href="assets/p4_demo.mp4"><img src="assets/p4_demo.webp" alt="ESP32-P4 版の画面録画：7.1.4 コンテンツと 5 種類のビジュアライザー" width="360"></a>
+  <br><sub>ESP32-P4 版の実機画面の録画：7.1.4 コンテンツを再生し、レベルメーター、スペクトラム、波形、音場、ステレオ位相を順に表示（画面は繁体字中国語）。<a href="assets/p4_demo.mp4">動画を見る</a>（25 秒、音声なし）</sub>
+</p>
+
+<p align="center">
   <img src="assets/macos_51_setup.jpg" alt="macOS Audio MIDI 設定で ESP32 5.1 HRTF Audio が 5.1 サラウンドとして認識された画面" width="540">
 </p>
 
@@ -30,7 +35,7 @@
 | | ESP32-S3 版（`std_local_dac`） | ESP32-P4 版（`p4_local_dac`） |
 | :--- | :--- | :--- |
 | ボード | Arduino Nano ESP32 | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 |
-| USB 入力 | 5.1、16-bit / 44.1 kHz | 5.1 / 7.1 切り替え、24-bit / 44.1・48 kHz |
+| USB 入力 | 5.1、16-bit / 44.1 kHz | 5.1 / 7.1 / 7.1.4（試験的）切り替え、24-bit / 44.1・48 kHz |
 | AirPlay | なし | ステレオ（オンボード Wi-Fi 経由、実機では未確認。Apple 互換用ファイル 1 個は各自で用意、P4 の README 参照） |
 | HRTF フィルタ | 最大 224 taps、5 モデル | 1536 taps（初期反射を含む）、8 プロファイル |
 | 画面 | 128×64 OLED（任意） | 4.3 インチタッチスクリーン（ボード搭載） |
@@ -44,6 +49,25 @@
 ```
 
 `build.sh` は macOS と Linux で動作します。以下は主に ESP32-S3 版の説明です。ESP32-P4 版は [p4_local_dac/README.md](p4_local_dac/README.md)（繁体字中国語）と[配線図](p4_local_dac/hardware/wiring_diagram.svg)を参照してください。
+
+## ESP32-P4 版の操作画面
+
+<p align="center">
+  <img src="p4_local_dac/hardware/features.ja.png" alt="モードの選択、プロファイルの選択、音の調整、配色の選択" width="900">
+  <br><sub>左から：モードの選択、プロファイルの選択、音の調整、配色の選択</sub>
+</p>
+
+- **ボタンと吹き出しメニュー：** ボタンをタップするとメニューが開き、左右にスワイプすると次の項目へ直接切り替わります。
+- **チャンネル数とランプ：** 右上に、実際に音が出ているチャンネル数を表示します。緑は再生可能、赤のときは理由を表示します。
+- **音の調整：** 部屋、響き、頭囲、前方の高さ、ステレオ幅、各チャンネルの音量、低音と高音。変更はすぐに音へ反映されます。
+- **外観：** 5 種類のビジュアライザー、6 種類の配色、8 言語、4 方向の画面回転。
+
+<p align="center">
+  <img src="p4_local_dac/hardware/landscape.ja.png" alt="横向き画面：メインと調整" width="900">
+  <br><sub>横向きのメイン画面と調整画面</sub>
+</p>
+
+操作画面の画像は、ファームウェアと同じ画面プログラムを使ってパソコンで生成したものです。詳細は [p4_local_dac/README.md](p4_local_dac/README.md)（繁体字中国語）を参照してください。
 
 ## ディレクトリ構成
 

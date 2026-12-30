@@ -5,6 +5,11 @@
 - 開發板：Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3（晶片 v3.x、480×800 觸控螢幕）
 - DAC：GY-PCM5102A
 
+<p align="center">
+  <a href="../assets/p4_demo.mp4"><img src="../assets/p4_demo.webp" alt="螢幕實錄：7.1.4 內容與五種視覺化" width="360"></a>
+  <br><sub>實機螢幕錄影：播放 7.1.4 內容時的五種視覺化。<a href="../assets/p4_demo.mp4">觀看完整影片</a>（25 秒，無聲）</sub>
+</p>
+
 ## 接線
 
 ![P4 硬體配線圖](hardware/wiring_diagram.svg)
@@ -196,6 +201,10 @@ HD Std、HD Large、Spherical 的直達音濾波器與 S3 韌體的係數相同�
 | 立體聲相位 | 越直代表越接近單聲道，越寬代表左右差異越大；下方為相關係數，負值表示左右反相 |
 
 頻譜、波形與相位不受音量影響，小音量時一樣看得清楚。
+
+![調整頁，以及設定頁的語言、配色、畫面旋轉選單](hardware/settings.png)
+
+圖為電腦模擬的畫面，由左至右是調整頁，以及設定頁的語言、配色、畫面旋轉選單。
 
 導覽列右側的齒輪是設定頁，操作方式與主頁的按鈕相同，選好立即套用並會記住：
 

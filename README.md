@@ -5,6 +5,11 @@
 將 **Arduino Nano ESP32 (ESP32-S3)** 模擬為免驅動 **5.1 聲道 USB 音效卡 (UAC2, 44.1 kHz / 16-bit)**，於晶片內部透過 `esp-dsp` 硬體向量指令即時執行 **10 組最高 224-tap 高解析度多模型 HRTF 卷積 + 4×4 Householder FDN 空間殘響**（預設 Ultra-HD 模式動態發揮 >90% Core 1 算力，同時保留 128-tap 經典模式），將 5.1 環繞音訊混音為具備自然頭外 3D 空間感的 2 聲道立體聲，並支援**本地 PCM5102A DAC + 128×64 I2C OLED 儀表板**與**雙板 Wi-Fi 無損傳輸**兩種模式。
 
 <p align="center">
+  <a href="assets/p4_demo.mp4"><img src="assets/p4_demo.webp" alt="ESP32-P4 版螢幕實錄：7.1.4 內容與五種視覺化" width="360"></a>
+  <br><sub>ESP32-P4 版的實機螢幕錄影：播放 7.1.4 內容，依序顯示電平表、頻譜、波形、聲場、立體聲相位。<a href="assets/p4_demo.mp4">觀看完整影片</a>（25 秒，無聲）</sub>
+</p>
+
+<p align="center">
   <img src="assets/macos_51_setup.jpg" alt="macOS 音訊 MIDI 設定辨識為 ESP32 5.1 HRTF Audio 5.1 環繞音效" width="540">
 </p>
 
@@ -30,7 +35,7 @@
 | | ESP32-S3 版（`std_local_dac`） | ESP32-P4 版（`p4_local_dac`） |
 | :--- | :--- | :--- |
 | 開發板 | Arduino Nano ESP32 | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 |
-| USB 輸入 | 5.1，16-bit / 44.1 kHz | 5.1 / 7.1 可切換，24-bit / 44.1、48 kHz |
+| USB 輸入 | 5.1，16-bit / 44.1 kHz | 5.1 / 7.1 / 7.1.4（試驗）可切換，24-bit / 44.1、48 kHz |
 | AirPlay | 無 | 立體聲（經板載 Wi-Fi，尚未實機驗證；需自行準備一個 Apple 相容檔案，見 P4 說明） |
 | HRTF 濾波 | 最高 224 taps，5 種模型 | 1536 taps（含早期反射），8 種 Profile |
 | 螢幕 | 128×64 OLED（選配） | 4.3 吋觸控螢幕（板載） |
@@ -44,6 +49,25 @@
 ```
 
 `build.sh` 適用於 macOS 與 Linux。以下內容以 ESP32-S3 版為主，ESP32-P4 版請見 [p4_local_dac/README.md](p4_local_dac/README.md) 與[接線圖](p4_local_dac/hardware/wiring_diagram.svg)。
+
+## ESP32-P4 版操作畫面
+
+<p align="center">
+  <img src="p4_local_dac/hardware/features.png" alt="選擇模式、選擇演算法、調整音效、選擇配色" width="900">
+  <br><sub>由左至右：選擇模式、選擇演算法、調整音效、選擇配色</sub>
+</p>
+
+- **按鈕與泡泡選單：** 點按鈕開啟選單，左右滑動按鈕可直接切換到下一項。
+- **聲道數與燈號：** 右上角顯示目前實際有聲音的聲道數；綠燈表示可以播放，紅燈時會顯示原因。
+- **音效調整：** 房間、殘響、頭圍、前方高度、寬度、各聲道音量與高低音，調整後立即聽到。
+- **外觀：** 五種視覺化、六種配色、八種語言，畫面可轉四個方向。
+
+<p align="center">
+  <img src="p4_local_dac/hardware/landscape.png" alt="橫式畫面：主頁與調整頁" width="900">
+  <br><sub>橫式的主頁與調整頁</sub>
+</p>
+
+以上操作畫面由電腦產生，使用與韌體相同的畫面程式。各項功能的說明見 [p4_local_dac/README.md](p4_local_dac/README.md)。
 
 ## 專案結構
 

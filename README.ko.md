@@ -5,6 +5,11 @@
 **Arduino Nano ESP32 (ESP32-S3)** 를 드라이버 설치가 필요 없는 **5.1채널 USB 오디오 장치(UAC2, 44.1 kHz / 16-bit)** 로 에뮬레이션하고, `esp-dsp` 하드웨어 가속을 통해 **최대 224-tap × 10개 멀티 프로파일 HRTF 컨볼루션 + 4×4 Householder FDN 공간 잔향**을 실시간 연산하여(기본 Ultra-HD 모드에서 Core 1 연산력의 **90% 이상**을 활용하며 기존 128-tap 클래식 모드도 유지) 자연스러운 두외 3D 입체 음향 2채널 스테레오로 믹싱하는 프로젝트입니다. **로컬 PCM5102A DAC + 128×64 I2C OLED 대시보드 버전**과 **듀얼 보드 Wi-Fi 무손실 전송 버전**을 모두 포함합니다.
 
 <p align="center">
+  <a href="assets/p4_demo.mp4"><img src="assets/p4_demo.webp" alt="ESP32-P4 버전 화면 녹화: 7.1.4 콘텐츠와 다섯 가지 시각화" width="360"></a>
+  <br><sub>ESP32-P4 버전의 실제 기기 화면 녹화: 7.1.4 콘텐츠를 재생하며 레벨 미터, 스펙트럼, 파형, 음장, 스테레오 위상을 차례로 표시합니다(화면은 번체 중국어). <a href="assets/p4_demo.mp4">전체 영상 보기</a>(25초, 소리 없음)</sub>
+</p>
+
+<p align="center">
   <img src="assets/macos_51_setup.jpg" alt="macOS 오디오 MIDI 설정에서 ESP32 5.1 HRTF Audio가 5.1 서라운드로 인식된 화면" width="540">
 </p>
 
@@ -30,7 +35,7 @@
 | | ESP32-S3 버전 (`std_local_dac`) | ESP32-P4 버전 (`p4_local_dac`) |
 | :--- | :--- | :--- |
 | 보드 | Arduino Nano ESP32 | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 |
-| USB 입력 | 5.1, 16-bit / 44.1 kHz | 5.1 / 7.1 전환, 24-bit / 44.1, 48 kHz |
+| USB 입력 | 5.1, 16-bit / 44.1 kHz | 5.1 / 7.1 / 7.1.4(실험적) 전환, 24-bit / 44.1, 48 kHz |
 | AirPlay | 없음 | 스테레오 (온보드 Wi-Fi, 실제 하드웨어에서는 미확인. Apple 호환 파일 1개는 직접 준비해야 함, P4 README 참조) |
 | HRTF 필터 | 최대 224 taps, 5개 모델 | 1536 taps(초기 반사 포함), 8개 프로파일 |
 | 화면 | 128×64 OLED (선택) | 4.3인치 터치스크린 (보드 내장) |
@@ -44,6 +49,25 @@
 ```
 
 `build.sh`는 macOS와 Linux에서 동작합니다. 아래 내용은 주로 ESP32-S3 버전에 대한 설명입니다. ESP32-P4 버전은 [p4_local_dac/README.md](p4_local_dac/README.md)(번체 중국어)와 [배선도](p4_local_dac/hardware/wiring_diagram.svg)를 참고하세요.
+
+## ESP32-P4 버전 조작 화면
+
+<p align="center">
+  <img src="p4_local_dac/hardware/features.ko.png" alt="모드 선택, 프로파일 선택, 소리 조정, 색상 테마 선택" width="900">
+  <br><sub>왼쪽부터: 모드 선택, 프로파일 선택, 소리 조정, 색상 테마 선택</sub>
+</p>
+
+- **버튼과 말풍선 메뉴:** 버튼을 누르면 메뉴가 열리고, 좌우로 밀면 다음 항목으로 바로 바뀝니다.
+- **채널 수와 표시등:** 오른쪽 위에 현재 실제로 소리가 나는 채널 수를 표시합니다. 초록색은 재생 가능, 빨간색이면 그 이유를 표시합니다.
+- **소리 조정:** 방, 울림, 머리 둘레, 전면 높이, 스테레오 폭, 채널별 음량, 저음과 고음. 변경 사항은 바로 소리에 반영됩니다.
+- **화면 모양:** 다섯 가지 시각화, 여섯 가지 색상 테마, 8개 언어, 네 방향 화면 회전.
+
+<p align="center">
+  <img src="p4_local_dac/hardware/landscape.ko.png" alt="가로 화면: 메인과 조정" width="900">
+  <br><sub>가로 방향의 메인 화면과 조정 화면</sub>
+</p>
+
+조작 화면 이미지는 펌웨어와 같은 화면 프로그램으로 컴퓨터에서 생성했습니다. 자세한 내용은 [p4_local_dac/README.md](p4_local_dac/README.md)(번체 중국어)를 참고하세요.
 
 ## 프로젝트 구조
 
