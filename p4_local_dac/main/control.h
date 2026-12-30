@@ -9,3 +9,5 @@ void control_start(void);
 // 畫面的語言、配色、視覺化與方向：與聲音設定一起延後寫入 NVS
 void control_get_ui_prefs(uint8_t *lang, uint8_t *theme, uint8_t *vis, uint8_t *rot);
 void control_set_ui_prefs(uint8_t lang, uint8_t theme, uint8_t vis, uint8_t rot);
+uint8_t control_get_brightness(void);           // 背光百分比，同樣延後寫入
+void    control_set_brightness(uint8_t pct);

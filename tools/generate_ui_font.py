@@ -18,7 +18,7 @@ FONTS = P4 / "managed_components/lvgl__lvgl/scripts/built_in_font"
 SIZES = {14: 15, 16: 17, 20: 21}        # LVGL 字級 -> 中日韓文字的像素大小 (略大，與拉丁字母視覺等高)
 # 各項目在 ui_screen.c / ui_vis.c / ui_wifi_card.c 中使用的字級 (可同時列在多種字級)；改用其他字級時需同步修改
 USED = {
-    14: "T_INPUT T_TOP T_OUTPUT T_MODE T_PROFILE T_VOLUME T_VIS_SPECTRUM T_VIS_WAVE T_VIS_FIELD T_VIS_PHASE T_LANGUAGE T_COLOR T_ROTATION "
+    14: "T_INPUT T_TOP T_OUTPUT T_MODE T_PROFILE T_VOLUME T_VIS_SPECTRUM T_VIS_WAVE T_VIS_FIELD T_VIS_PHASE T_LANGUAGE T_COLOR T_ROTATION T_BRIGHTNESS "
         "T_ROOM T_DRIFT T_LIMITER T_DROPOUTS",
     16: "T_ROOM_# T_AMBIENCE T_HEAD T_HEIGHT T_WIDTH T_CENTER T_SURROUND T_LFE T_BASS T_TREBLE T_RESET "
         "T_SWITCHING T_NO_USB T_NO_WIFI T_NEED_HS T_MUTED_PC T_MUTE "
@@ -35,7 +35,7 @@ def read_texts():
     count = len(table["T_LANG_NAME"])
     for key, row in table.items():
         assert len(row) == count and all(row), f"{key}: 每種語言都要有文字"
-        fmt = [re.findall(r"%[a-z]", t) for t in row]
+        fmt = [re.findall(r"%[-+0-9.]*[a-z]", t) for t in row]
         assert all(f == fmt[0] for f in fmt), f"{key}: 各語言的格式符號必須相同"
         assert all(unicodedata.normalize("NFC", t) == t for t in row), f"{key}: 請使用合成字元 (NFC)"
     return table

@@ -26,6 +26,9 @@
 #define AUDIO_CH_TBL                10
 #define AUDIO_CH_TBR                11
 
+// --- 播放控制：由電腦或手機執行，板子只送出指令 ---
+typedef enum { MEDIA_PREV, MEDIA_PLAY_PAUSE, MEDIA_NEXT, MEDIA_KEYS } media_key_t;
+
 // --- DSP 區塊：128 樣本 (48 kHz 為 2.67 ms) ---
 #define DSP_BLOCK_FRAMES            128U
 #define HRTF_EAR_CHANNELS           7U      // 耳朵高度：FL, FR, FC, SL, SR, BL, BR (LFE 走獨立低通)

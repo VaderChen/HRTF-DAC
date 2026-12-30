@@ -1,7 +1,7 @@
 #pragma once
 
 // TinyUSB 組態：ESP32-P4 USB 2.0 High-Speed (RHPORT1，板上標示「USB」的 Type-C)
-// 複合裝置 = UAC2 5.1 / 7.1 / 7.1.4 揚聲器 (24-bit / 44.1、48 kHz) + CDC 指令列
+// 複合裝置 = UAC2 5.1 / 7.1 / 7.1.4 揚聲器 (24-bit / 44.1、48 kHz) + CDC 指令列 + HID 媒體鍵
 #include "sdkconfig.h"
 
 #ifndef CFG_TUSB_MCU
@@ -24,7 +24,8 @@
 #define CFG_TUD_AUDIO               1
 #define CFG_TUD_CDC                 1
 #define CFG_TUD_MSC                 0
-#define CFG_TUD_HID                 0
+#define CFG_TUD_HID                 1       // 上一首、播放／暫停、下一首
+#define CFG_TUD_HID_EP_BUFSIZE      8
 #define CFG_TUD_MIDI                0
 #define CFG_TUD_VENDOR              0
 

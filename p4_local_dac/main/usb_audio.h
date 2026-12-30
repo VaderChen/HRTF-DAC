@@ -2,6 +2,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "app_config.h"
 #include "ring_buffer.h"
 
 #define UAC_ENTITY_INPUT        0x01
@@ -25,6 +26,8 @@ void     usb_audio_poll_layout(uint8_t want);   // 由控制任務定期呼叫�
 uint8_t  usb_audio_layout(void);
 void     usb_audio_set_enabled(bool on);         // false：保持連線，但丟棄收到的聲音 (改聽 AirPlay 時)
 void     usb_audio_set_volume(float db);        // 在板子上調音量：立即生效並通知電腦同步
+bool     usb_audio_can_control(void);            // 電腦醒著且已連線，可以送媒體鍵
+void     usb_audio_media_key(media_key_t key);   // 按一下電腦的媒體鍵
 uint32_t usb_audio_rate(void);
 bool     usb_audio_streaming(void);
 void     usb_audio_get_status(usb_audio_status_t *s);

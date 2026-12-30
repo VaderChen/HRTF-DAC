@@ -184,6 +184,16 @@ const char *hrtf_room_name(uint32_t r)
     return r < HRTF_ROOM_COUNT ? n[r] : "?";
 }
 
+float hrtf_room_rt60(uint32_t profile, uint32_t room)
+{
+    if (room == HRTF_ROOM_OFF || room >= HRTF_ROOM_COUNT || profile >= HRTF_PROFILE_COUNT || !s_data.rooms) {
+        return 0.0f;
+    }
+    brir_room_info_t ri;
+    brir_data_room(&s_data, profile, room - 1U, &ri);
+    return ri.rt60;
+}
+
 // =============================================================================
 // BRIR 重建 (控制任務)
 // =============================================================================

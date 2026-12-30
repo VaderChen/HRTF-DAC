@@ -14,6 +14,17 @@ uint8_t  audio_input_layout(void)    { return atomic_load(&s_air) ? HRTF_LAYOUT_
 uint32_t audio_input_rate(void)      { return atomic_load(&s_air) ? airplay_rate() : usb_audio_rate(); }
 bool     audio_input_streaming(void) { return atomic_load(&s_air) ? airplay_streaming() : usb_audio_streaming(); }
 
+bool     audio_input_can_control(void) { return atomic_load(&s_air) ? airplay_can_control() : usb_audio_can_control(); }
+
+void audio_input_media_key(media_key_t key)
+{
+    if (atomic_load(&s_air)) {
+        airplay_media_key(key);
+    } else {
+        usb_audio_media_key(key);
+    }
+}
+
 float audio_input_get_volume(bool *mute)
 {
     if (atomic_load(&s_air)) {
@@ -61,6 +72,9 @@ void audio_input_poll(uint8_t layout)
         else     usb_audio_set_enabled(true);
     }
     usb_audio_poll_layout(s_usb_layout);
+    if (air) {
+        airplay_poll();
+    }
 }
 
 void audio_input_start(ring_t *ring, uint8_t layout)

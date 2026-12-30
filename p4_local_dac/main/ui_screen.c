@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "hrtf_engine.h"
+#include "room_tuning.h"
 #include "ui_decor.h"
 #include "ui_font.h"
 #include "ui_picker.h"
@@ -49,6 +50,7 @@ static lv_color_t theme_color(uint32_t hex) { return ui_decor_snap(lv_color_hex(
 // ---- 語言與字型：內建 Montserrat，缺字時改用 ui_font_extra ----
 static ui_prefs_t s_prefs;
 static lv_font_t  s_f14, s_f16, s_f20;
+static lv_font_t  s_f14_mono;       // 同 s_f14，但數字與正負號等寬：持續更新的數字不會推動旁邊的文字
 #define TR(id)      ui_text(s_prefs.lang, (id))
 
 #define PAD         16
@@ -59,13 +61,13 @@ typedef struct {
     int16_t w, h;               // 畫面尺寸
     int16_t title_y;
     box_t   nav, page;
-    box_t   card, mode, profile, volume, foot;      // Main
+    box_t   card, mode, profile, volume, media, foot;      // Main
     uint8_t mode_side;          // 泡泡在 mode、profile 的哪一側
-    const char *foot_sep;       // foot 最後一項之前的分隔
     box_t   room, tune, reset;  // Tune
     int16_t tune_cols, tune_row, tune_top;          // 滑桿的欄數、列距與第一列的位置
     box_t   pref;               // 設定：第一個按鈕
     int16_t pref_dx, pref_dy;   // 下一個按鈕的位移
+    box_t   bright;             // 設定：亮度
 } page_layout_t;
 
 static const page_layout_t s_layouts[2] = {
@@ -73,19 +75,19 @@ static const page_layout_t s_layouts[2] = {
         .w = 480, .h = 800, .title_y = 13,
         .nav = { 16, 738, 448, 52 }, .page = { 0, 56, 480, 680 },
         .card = { 16, 0, 448, 300 }, .mode = { 16, 318, 216, 126 }, .profile = { 248, 318, 216, 126 }, .mode_side = PICK_ABOVE,
-        .volume = { 16, 486, 448, 54 }, .foot = { 16, 612, 448, 20 }, .foot_sep = "   ",
+        .volume = { 16, 462, 448, 54 }, .media = { 16, 556, 448, 56 }, .foot = { 16, 628, 448, 44 },
         .room = { 16, 22, 448, 54 }, .tune = { 16, 86, 448, 530 }, .reset = { 16, 626, 448, 46 },
         .tune_cols = 1, .tune_row = 57, .tune_top = 14,
-        .pref = { 16, 0, 448, 84 }, .pref_dx = 0, .pref_dy = 100,
+        .pref = { 16, 0, 448, 84 }, .pref_dx = 0, .pref_dy = 100, .bright = { 16, 300, 448, 84 },
     },
     {   // 橫式 800x480：導覽列移到標題列，左右兩欄
         .w = 800, .h = 480, .title_y = 17,
         .nav = { 206, 8, 330, 48 }, .page = { 0, 64, 800, 416 },
         .card = { 16, 0, 448, 400 }, .mode = { 480, 0, 304, 84 }, .profile = { 480, 100, 304, 84 }, .mode_side = PICK_LEFT,
-        .volume = { 480, 222, 304, 54 }, .foot = { 480, 354, 304, 40 }, .foot_sep = "\n",
+        .volume = { 480, 204, 304, 54 }, .media = { 480, 294, 304, 50 }, .foot = { 480, 358, 304, 44 },
         .room = { 16, 22, 520, 54 }, .reset = { 552, 22, 232, 54 }, .tune = { 16, 92, 768, 308 },
         .tune_cols = 2, .tune_row = 58, .tune_top = 14,
-        .pref = { 16, 0, 245, 84 }, .pref_dx = 261, .pref_dy = 0,
+        .pref = { 16, 0, 245, 84 }, .pref_dx = 261, .pref_dy = 0, .bright = { 16, 100, 768, 84 },
     },
 };
 static const page_layout_t *s_pl = &s_layouts[0];
@@ -98,11 +100,11 @@ typedef struct {
     size_t      off;                // hrtf_params_t 欄位
     float       scale;
     int32_t     min, max;
-    enum { F_PCT, F_CM, F_DB } fmt;
+    enum { F_PCT, F_CM, F_DB, F_ROOM } fmt;     // F_ROOM：殘響時間與百分比
 } tune_t;
 
 static const tune_t s_tune[] = {
-    { T_AMBIENCE, offsetof(hrtf_params_t, ambience),    0.05f,   0,  30, F_PCT },
+    { T_AMBIENCE, offsetof(hrtf_params_t, ambience),    0.05f,   0,  30, F_ROOM },
     { T_HEAD,     offsetof(hrtf_params_t, head_cm),     0.50f, 104, 126, F_CM  },
     { T_HEIGHT,   offsetof(hrtf_params_t, height_db),   0.50f, -12,  12, F_DB  },
     { T_WIDTH,    offsetof(hrtf_params_t, width),       0.05f,  10,  30, F_PCT },
@@ -115,10 +117,10 @@ static const tune_t s_tune[] = {
 #define TUNES (sizeof(s_tune) / sizeof(s_tune[0]))
 
 enum { PAGE_MAIN = 0, PAGE_TUNE, PAGE_SETTINGS, PAGES };
-static lv_obj_t *s_scr, *s_page[PAGES], *s_nav, *s_status, *s_led, *s_mode, *s_profile, *s_room, *s_vol, *s_vol_lbl, *s_foot;
+static lv_obj_t *s_scr, *s_page[PAGES], *s_nav, *s_status, *s_led, *s_mode, *s_profile, *s_room, *s_vol, *s_vol_lbl, *s_foot, *s_bright_lbl, *s_media[MEDIA_KEYS], *s_media_icon;
 static lv_obj_t *s_bar[METERS], *s_bar_lbl[METERS], *s_in_title, *s_top_title;
 static lv_obj_t *s_meters, *s_dot[VIS_COUNT];
-static lv_obj_t *s_tune_sl[TUNES], *s_tune_lbl[TUNES];
+static lv_obj_t *s_tune_sl[TUNES], *s_tune_lbl[TUNES], *s_tune_tick[TUNES];
 static float     s_meter_db[METERS];
 static uint8_t   s_meter_hot[METERS];
 static int16_t   s_meter_top[METERS];   // 電平頂端在凹槽內的 y
@@ -126,6 +128,7 @@ static hrtf_params_t s_shown;
 static bool      s_syncing;
 static uint32_t  s_cur_page, s_tick;
 static void    (*s_set_volume)(float db);
+static void    (*s_press_media)(media_key_t key);
 static void    (*s_prefs_changed)(const ui_prefs_t *prefs);
 
 // 滑桿位置與 macOS 的音量滑桿一致 (實測)：dB = 60 * (sqrt(位置) - 1)，0% = 靜音
@@ -143,6 +146,31 @@ static void set_text(lv_obj_t *l, const char *txt)
     if (lv_strcmp(lv_label_get_text(l), txt) != 0) {
         lv_label_set_text(l, txt);
     }
+}
+
+static bool mono_glyph(const lv_font_t *f, lv_font_glyph_dsc_t *g, uint32_t c, uint32_t next)
+{
+    (void)next;                     // 不用字距微調，寬度才與相鄰的字無關
+    if (!lv_font_get_glyph_dsc_fmt_txt(f, g, c, 0)) {
+        return false;
+    }
+    if ((c >= '0' && c <= '9') || c == '+' || c == '-') {
+        const int32_t w = (int32_t)(uintptr_t)f->user_data;
+        g->ofs_x = (int16_t)(g->ofs_x + (w - g->adv_w) / 2);
+        g->adv_w = (uint16_t)w;
+    }
+    return true;
+}
+
+static void make_mono(lv_font_t *f, const lv_font_t *from)
+{
+    int32_t w = 0;
+    for (const char *c = "0123456789+-"; *c; c++) {
+        w = LV_MAX(w, lv_font_get_glyph_width(from, (uint32_t)*c, 0));
+    }
+    *f = *from;
+    f->user_data = (void *)(uintptr_t)w;
+    f->get_glyph_dsc = mono_glyph;
 }
 
 static lv_obj_t *label(lv_obj_t *parent, const char *txt, const lv_font_t *font, lv_color_t color)
@@ -199,11 +227,11 @@ static lv_obj_t *segmented(lv_obj_t *parent, const box_t *b, const char *const *
     return m;
 }
 
-// 滑桿下方的刻度：TICKS_ALL 為每 10%，否則只標出兩端與預設值 (千分比)
+// 滑桿下方的刻度：TICKS_ALL 為每 10%，否則只標出兩端與預設值 (千分比)，存放在物件的 user_data
 #define TICKS_ALL 1001U
 static void on_draw_ticks(lv_event_t *e)
 {
-    const uint32_t mark = (uint32_t)(uintptr_t)lv_event_get_user_data(e), n = mark == TICKS_ALL ? 11U : 3U;
+    const uint32_t mark = (uint32_t)(uintptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e)), n = mark == TICKS_ALL ? 11U : 3U;
     lv_area_t a;
     lv_obj_get_coords(lv_event_get_target_obj(e), &a);
     lv_draw_rect_dsc_t d;
@@ -218,12 +246,14 @@ static void on_draw_ticks(lv_event_t *e)
     }
 }
 
-static void ticks(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, uint32_t mark)
+static lv_obj_t *ticks(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, uint32_t mark)
 {
     lv_obj_t *o = panel(parent, x, y, w, 7, C_CARD, 0);
     lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
     lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(o, on_draw_ticks, LV_EVENT_DRAW_MAIN, (void *)(uintptr_t)mark);
+    lv_obj_set_user_data(o, (void *)(uintptr_t)mark);
+    lv_obj_add_event_cb(o, on_draw_ticks, LV_EVENT_DRAW_MAIN, NULL);
+    return o;
 }
 
 static lv_obj_t *slider(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, int32_t min, int32_t max, lv_event_cb_t cb, void *user)
@@ -283,7 +313,7 @@ static void on_room(lv_event_t *e)
 {
     hrtf_params_t p;
     hrtf_engine_get_params(&p);
-    p.room = (uint8_t)lv_buttonmatrix_get_selected_button(lv_event_get_target_obj(e));
+    room_tuning_select(&p, lv_buttonmatrix_get_selected_button(lv_event_get_target_obj(e)));
     hrtf_engine_set_params(&p);
 }
 
@@ -308,13 +338,9 @@ static void on_tune(lv_event_t *e)
 static void on_reset(lv_event_t *e)
 {
     (void)e;
-    hrtf_params_t p, d;
+    hrtf_params_t p;
     hrtf_engine_get_params(&p);
-    hrtf_params_default(&d);
-    for (size_t i = 0; i < TUNES; i++) {
-        *field(&p, &s_tune[i]) = *field(&d, &s_tune[i]);
-    }
-    p.room = d.room;
+    room_tuning_reset(&p);
     hrtf_engine_set_params(&p);
 }
 
@@ -378,6 +404,24 @@ static void pick_rotation(uint32_t i)
     ui_prefs_t next = s_prefs;
     next.rot = (uint8_t)i;
     change_prefs(next);
+}
+
+static void show_brightness(void)
+{
+    char t[8];
+    lv_snprintf(t, sizeof(t), "%u%%", s_prefs.bright);
+    set_text(s_bright_lbl, t);
+}
+
+static void on_brightness(lv_event_t *e)        // 拖動時立即生效
+{
+    const uint8_t v = (uint8_t)lv_slider_get_value(lv_event_get_target_obj(e));
+    if (v == s_prefs.bright) return;
+    s_prefs.bright = v;
+    show_brightness();
+    if (s_prefs_changed) {
+        s_prefs_changed(&s_prefs);
+    }
 }
 
 // ---- 各選擇按鈕的選項與圖示 ----
@@ -630,6 +674,82 @@ static void set_meter(int i, float db, uint8_t hot)
     lv_obj_invalidate_area(s_bar[i], &a);
 }
 
+// 是否正在播放，決定中間按鈕的圖示。單位為畫面更新次數 (33 ms)
+static struct {
+    bool     shown, real;       // 顯示的狀態、依來源判斷的狀態
+    uint16_t expect;            // 按下按鈕後先顯示預期的狀態，等來源跟上；到 0 仍未跟上時改回實際狀態
+    uint16_t grace;             // 換首期間的無聲不算停止
+    uint16_t sound, quiet;      // 連續有聲、無聲的次數
+} s_play;
+
+static void show_play(bool on)
+{
+    s_play.shown = on;
+    set_text(s_media_icon, on ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+}
+
+static void update_play(const ui_model_t *m)
+{
+    enum { START = 8, STOP = 45 };              // 0.25 秒、1.5 秒
+    bool sound = false;
+    for (uint32_t c = 0; m->playing && c < AUDIO_IN_CHANNELS; c++) {
+        sound |= m->in_peak[c] > 0.0f;          // 暫停時電腦送出的是完全的零，再小的聲音都算播放中
+    }
+    s_play.sound = sound ? (uint16_t)LV_MIN(s_play.sound + 1, START) : 0U;
+    s_play.quiet = sound || s_play.grace > 0U ? 0U : (uint16_t)LV_MIN(s_play.quiet + 1, STOP);
+    s_play.grace -= s_play.grace > 0U;
+    if (!m->can_control)    s_play.real = false;
+    else if (m->airplay)    s_play.real = m->air_playing;
+    else if (s_play.real)   s_play.real = s_play.quiet < STOP;
+    else                    s_play.real = s_play.sound >= START;
+
+    if (s_play.expect > 0U && s_play.real != s_play.shown && m->can_control) {
+        s_play.expect--;
+        return;
+    }
+    s_play.expect = 0;
+    show_play(s_play.real);
+}
+
+static void on_media(lv_event_t *e)
+{
+    const media_key_t key = (media_key_t)(uintptr_t)lv_event_get_user_data(e);
+    if (key == MEDIA_PLAY_PAUSE) {
+        show_play(!s_play.shown);
+        s_play.expect = s_play.shown ? 150U : 90U;      // 開始播放可能要先載入，等 5 秒；暫停等 3 秒
+        s_play.quiet = 0;
+        s_play.grace = 0;
+    } else {
+        s_play.grace = 90;
+    }
+    if (s_press_media) {
+        s_press_media(key);
+    }
+}
+
+// 上一首、播放／暫停、下一首
+static void build_media(lv_obj_t *pg)
+{
+    static const char *const icon[MEDIA_KEYS] = { LV_SYMBOL_PREV, LV_SYMBOL_PLAY, LV_SYMBOL_NEXT };
+    const box_t *const b = &s_pl->media;
+    const int32_t gap = 12, side = (b->w - 2 * gap) * 3 / 10, mid = b->w - 2 * gap - 2 * side;
+    for (uint32_t i = 0; i < MEDIA_KEYS; i++) {
+        lv_obj_t *o = s_media[i] = lv_button_create(pg);
+        lv_obj_set_pos(o, b->x + (i > 0U ? side + gap : 0) + (i > 1U ? mid + gap : 0), b->y);
+        lv_obj_set_size(o, i == MEDIA_PLAY_PAUSE ? mid : side, b->h);
+        ui_decor(o, DECOR_RAISED, 14);
+        lv_obj_set_style_opa(o, LV_OPA_40, LV_STATE_DISABLED);
+        lv_obj_add_event_cb(o, on_media, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+        lv_obj_t *l = label(o, icon[i], i == MEDIA_PLAY_PAUSE ? &lv_font_montserrat_28 : &s_f20, i == MEDIA_PLAY_PAUSE ? C_ACCENT : C_TEXT);
+        lv_obj_center(l);
+        if (i == MEDIA_PLAY_PAUSE) {
+            s_media_icon = l;
+        }
+        lv_obj_add_state(o, LV_STATE_DISABLED);         // 由 ui_screen_update() 啟用
+    }
+    show_play(s_play.shown);
+}
+
 static void build_main(lv_obj_t *pg)
 {
     static const char *const names[METERS] = { "FL", "FR", "FC", "LFE", "SL", "SR", "BL", "BR", "FL", "FR", "BL", "BR", "L", "R" };
@@ -680,7 +800,10 @@ static void build_main(lv_obj_t *pg)
     ticks(pg, vb->x + 14, vb->y + 72, vb->w - 28, TICKS_ALL);
     s_vol = slider(pg, vb->x + 14, vb->y + 44, vb->w - 28, 0, 100, on_volume, NULL);
 
-    s_foot = label(pg, "", &s_f14, C_MUTED);
+    build_media(pg);
+
+    s_foot = label(pg, "", &s_f14_mono, C_MUTED);
+    lv_obj_set_style_text_line_space(s_foot, 6, 0);
     lv_obj_set_width(s_foot, fb->w);
     lv_obj_set_style_text_align(s_foot, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_pos(s_foot, fb->x, fb->y);
@@ -715,14 +838,12 @@ static void build_tune(lv_obj_t *pg)
     lv_obj_t *card = panel(pg, tb->x, tb->y, tb->w, tb->h, C_CARD, 16);
     ui_decor(card, DECOR_PANEL, 18);
     lv_obj_add_event_cb(card, on_draw_tune, LV_EVENT_DRAW_MAIN_END, NULL);
-    hrtf_params_t def;
-    hrtf_params_default(&def);
     for (size_t i = 0; i < TUNES; i++) {
         const int32_t x = (int32_t)i / rows * cw, y = s_pl->tune_top + (int32_t)i % rows * s_pl->tune_row;
         lv_obj_set_pos(label(card, TR(s_tune[i].name), &s_f16, C_TEXT), x + 18, y);
         s_tune_lbl[i] = label(card, "", &s_f16, C_ACCENT);
         lv_obj_align(s_tune_lbl[i], LV_ALIGN_TOP_RIGHT, x + cw - tb->w - 18, y);
-        ticks(card, x + 30, y + 46, cw - 60, (uint32_t)lroundf(1000.0f * (*field(&def, &s_tune[i]) / s_tune[i].scale - (float)s_tune[i].min) / (float)(s_tune[i].max - s_tune[i].min)));
+        s_tune_tick[i] = ticks(card, x + 30, y + 46, cw - 60, 0);         // 預設值的位置依房間而定，由 mark_defaults() 填入
         s_tune_sl[i] = slider(card, x + 30, y + 31, cw - 60, s_tune[i].min, s_tune[i].max, on_tune, (void *)&s_tune[i]);
         if (s_tune[i].fmt == F_DB) {        // dB 類以 0 為中心向兩側延伸
             lv_bar_set_mode(s_tune_sl[i], LV_BAR_MODE_SYMMETRICAL);
@@ -736,6 +857,48 @@ static void build_tune(lv_obj_t *pg)
     lv_obj_center(label(btn, TR(T_RESET), &s_f16, C_TEXT));
 }
 
+static void on_draw_sun(lv_event_t *e)
+{
+    lv_layer_t *la = lv_event_get_layer(e);
+    lv_area_t a;
+    lv_obj_get_coords(lv_event_get_target_obj(e), &a);
+    const int32_t size = lv_area_get_width(&a), cx = a.x1 + size / 2, cy = a.y1 + size / 2, core = size * 3 / 8;
+    draw_box(la, cx - core / 2, cy - core / 2, core, core, LV_RADIUS_CIRCLE, C_ACCENT, 0);
+    lv_draw_line_dsc_t d;
+    lv_draw_line_dsc_init(&d);
+    d.color = C_ACCENT;
+    d.width = 3;
+    d.round_start = d.round_end = 1;
+    for (int32_t deg = 0; deg < 360; deg += 45) {
+        const int32_t s = lv_trigo_sin((int16_t)deg), c = lv_trigo_cos((int16_t)deg), r0 = size * 11 / 32, r1 = size * 15 / 32;
+        d.p1 = (lv_point_precise_t){ cx + r0 * s / 32768, cy - r0 * c / 32768 };
+        d.p2 = (lv_point_precise_t){ cx + r1 * s / 32768, cy - r1 * c / 32768 };
+        lv_draw_line(la, &d);
+    }
+}
+
+static void build_brightness(lv_obj_t *pg)      // 圖示與標題的位置同 ui_picker 的按鈕
+{
+    const box_t *const b = &s_pl->bright;
+    const int32_t x = 88, w = b->w - x - 30;
+    lv_obj_t *o = panel(pg, b->x, b->y, b->w, b->h, C_CARD, 16);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    ui_decor(o, DECOR_PANEL, 16);
+    lv_obj_t *dial = panel(o, 14, (b->h - 52) / 2, 52, 52, C_CARD, LV_RADIUS_CIRCLE);
+    lv_obj_remove_flag(dial, LV_OBJ_FLAG_CLICKABLE);
+    ui_decor(dial, DECOR_DIAL, LV_RADIUS_CIRCLE);
+    lv_obj_t *sun = panel(o, 24, (b->h - 32) / 2, 32, 32, C_CARD, 0);
+    lv_obj_set_style_bg_opa(sun, LV_OPA_TRANSP, 0);
+    lv_obj_remove_flag(sun, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(sun, on_draw_sun, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_set_pos(label(o, TR(T_BRIGHTNESS), &s_f14, C_MUTED), 78, 14);
+    s_bright_lbl = label(o, "", &s_f20, C_TEXT);
+    lv_obj_align(s_bright_lbl, LV_ALIGN_TOP_RIGHT, -16, 10);
+    ticks(o, x, 69, w, 1000U * (UI_BRIGHT_DEFAULT - UI_BRIGHT_MIN) / (100U - UI_BRIGHT_MIN));
+    lv_slider_set_value(slider(o, x, 50, w, UI_BRIGHT_MIN, 100, on_brightness, NULL), s_prefs.bright, LV_ANIM_OFF);
+    show_brightness();
+}
+
 static void build_settings(lv_obj_t *pg)
 {
     const box_t *const p = &s_pl->pref;
@@ -744,6 +907,7 @@ static void build_settings(lv_obj_t *pg)
     ui_picker_create(pg, p, TR(T_LANGUAGE), &s_pick_language, s_prefs.lang, PICK_BELOW);
     ui_picker_create(pg, &color, TR(T_COLOR), &s_pick_theme, s_prefs.theme, PICK_BELOW);
     ui_picker_create(pg, &rotation, TR(T_ROTATION), &s_pick_rotation, s_prefs.rot, PICK_BELOW);
+    build_brightness(pg);
 }
 
 static void build(void)
@@ -792,6 +956,7 @@ void ui_screen_create(lv_obj_t *scr, const ui_prefs_t *prefs)
     s_f16 = lv_font_montserrat_16;
     s_f20 = lv_font_montserrat_20;
     s_f14.fallback = &ui_font_extra_14;
+    make_mono(&s_f14_mono, &s_f14);
     s_f16.fallback = &ui_font_extra_16;
     s_f20.fallback = &ui_font_extra_20;
     s_prefs = *prefs;
@@ -799,6 +964,7 @@ void ui_screen_create(lv_obj_t *scr, const ui_prefs_t *prefs)
     if (s_prefs.theme >= THEMES)    s_prefs.theme = 0;
     if (s_prefs.vis >= VIS_COUNT)   s_prefs.vis = VIS_METERS;
     if (s_prefs.rot >= UI_ROTATIONS) s_prefs.rot = 0;
+    s_prefs.bright = (uint8_t)LV_CLAMP(UI_BRIGHT_MIN, s_prefs.bright, 100U);
     s_scr = scr;
     build();
     ui_screen_show_page(s_cur_page);
@@ -807,6 +973,18 @@ void ui_screen_create(lv_obj_t *scr, const ui_prefs_t *prefs)
 // =============================================================================
 // 更新
 // =============================================================================
+static void mark_defaults(const hrtf_params_t *p)       // 各滑桿在目前房間的預設值
+{
+    hrtf_params_t d = *p;
+    room_tuning_reset(&d);
+    for (size_t i = 0; i < TUNES; i++) {
+        const tune_t *t = &s_tune[i];
+        const uint32_t at = (uint32_t)lroundf(1000.0f * (*field(&d, t) / t->scale - (float)t->min) / (float)(t->max - t->min));
+        lv_obj_set_user_data(s_tune_tick[i], (void *)(uintptr_t)at);
+        lv_obj_invalidate(s_tune_tick[i]);
+    }
+}
+
 static void sync_params(void)
 {
     hrtf_params_t p;
@@ -826,16 +1004,30 @@ static void sync_params(void)
     }
     if (first || p.layout != s_shown.layout)   layout_meters(p.layout);
     if (first || p.profile != s_shown.profile) ui_picker_select(s_profile, p.profile);
-    if (first || p.room != s_shown.room)       lv_buttonmatrix_set_button_ctrl(s_room, p.room, LV_BUTTONMATRIX_CTRL_CHECKED);
+    const bool room = first || p.room != s_shown.room;
+    if (room) {
+        lv_buttonmatrix_set_button_ctrl(s_room, p.room, LV_BUTTONMATRIX_CTRL_CHECKED);
+        mark_defaults(&p);
+    }
     for (size_t i = 0; i < TUNES; i++) {
         const float v = *field(&p, &s_tune[i]);
-        if (!first && v == *field(&s_shown, &s_tune[i])) {
+        if (!first && v == *field(&s_shown, &s_tune[i]) && !(s_tune[i].fmt == F_ROOM && (room || p.profile != s_shown.profile))) {
             continue;
         }
         lv_slider_set_value(s_tune_sl[i], (int32_t)lroundf(v / s_tune[i].scale), LV_ANIM_OFF);
         const int x10 = (int)lroundf(fabsf(v) * 10.0f);
         switch (s_tune[i].fmt) {
             case F_PCT: lv_snprintf(t, sizeof(t), "%d%%", (int)lroundf(v * 100.0f)); break;
+            case F_ROOM: {
+                const int pct = (int)lroundf(v * 100.0f), rt = (int)lroundf(hrtf_room_rt60(p.profile, p.room) * 100.0f);
+                const bool on = p.room != HRTF_ROOM_OFF;            // 沒有房間時調整殘響沒有作用
+                if (!on)                lv_snprintf(t, sizeof(t), "%s", TR(T_ROOM_0));
+                else if (rt && pct)     lv_snprintf(t, sizeof(t), "%d.%02d s / %d%%", rt / 100, rt % 100, pct);
+                else                    lv_snprintf(t, sizeof(t), "%d%%", pct);
+                lv_obj_set_state(s_tune_sl[i], LV_STATE_DISABLED, !on);
+                lv_obj_set_style_opa(s_tune_sl[i], on ? LV_OPA_COVER : LV_OPA_40, 0);
+                break;
+            }
             case F_CM:  lv_snprintf(t, sizeof(t), "%d.%d cm", x10 / 10, x10 % 10); break;
             case F_DB:  lv_snprintf(t, sizeof(t), "%s%d.%d dB", x10 == 0 ? "" : (v < 0 ? "-" : "+"), x10 / 10, x10 % 10); break;
         }
@@ -857,6 +1049,7 @@ static void sync_volume(float db)
     set_text(s_vol_lbl, t);
 }
 
+void ui_screen_set_media_handler(void (*press)(media_key_t key)) { s_press_media = press; }
 void ui_screen_set_volume_handler(void (*set)(float db)) { s_set_volume = set; }
 void ui_screen_set_prefs_handler(void (*changed)(const ui_prefs_t *prefs)) { s_prefs_changed = changed; }
 
@@ -906,6 +1099,14 @@ void ui_screen_update(const ui_model_t *m)
         set_meter(i, fminf(s_meter_db[i], 0.0f), s_meter_db[i] > -1.0f ? 2U : (s_meter_db[i] > -6.0f ? 1U : 0U));
     }
 
+    if (lv_obj_has_state(s_media[0], LV_STATE_DISABLED) == m->can_control) {
+        for (uint32_t i = 0; i < MEDIA_KEYS; i++) {
+            lv_obj_set_state(s_media[i], LV_STATE_DISABLED, !m->can_control);
+        }
+    }
+
+    update_play(m);
+
     if (s_cur_page == PAGE_MAIN) {
         const ui_vis_data_t v = {
             .rate = m->rate, .layout = s_shown.layout, .bypass = s_shown.bypass,
@@ -947,12 +1148,15 @@ void ui_screen_update(const ui_model_t *m)
     lim = fminf(lim, m->limiter_db);
     load = fmaxf(load, m->load_pct);
     if (s_tick++ % 15U == 0U) {                               // 文字每 0.5 秒更新，避免閃動
-        const int lx = (int)lroundf(-lim * 10.0f);
-        int n = lv_snprintf(t, sizeof(t), "DSP %d%%   %u taps   ", (int)lroundf(load), (unsigned)m->taps);
-        n += lv_snprintf(t + n, sizeof(t) - (size_t)n, TR(T_DRIFT), (int)lroundf(m->drift_ppm));
-        n += lv_snprintf(t + n, sizeof(t) - (size_t)n, "%s", s_pl->foot_sep);
-        if (lx >= 1) lv_snprintf(t + n, sizeof(t) - (size_t)n, TR(T_LIMITER), lx / 10, lx % 10);
-        else         lv_snprintf(t + n, sizeof(t) - (size_t)n, TR(T_DROPOUTS), (unsigned)m->underruns);
+        const int lx = LV_CLAMP(0, (int)lroundf(-lim * 10.0f), 99);
+        const int ppm = LV_CLAMP(-999, (int)lroundf(m->drift_ppm), 999);
+        // 各項的字數固定，超出時停在最大值；配合等寬數字，文字不會左右移動
+        int n = lv_snprintf(t, sizeof(t), "DSP %02d%%   %u taps   ", (int)lroundf(load), (unsigned)m->taps);
+        n += lv_snprintf(t + n, sizeof(t) - (size_t)n, TR(T_LIMITER), lx / 10, lx % 10);
+        n += lv_snprintf(t + n, sizeof(t) - (size_t)n, "\n");
+        n += lv_snprintf(t + n, sizeof(t) - (size_t)n, TR(T_DRIFT), ppm);
+        n += lv_snprintf(t + n, sizeof(t) - (size_t)n, "   ");
+        lv_snprintf(t + n, sizeof(t) - (size_t)n, TR(T_DROPOUTS), (unsigned)LV_MIN(m->underruns, 99U));
         set_text(s_foot, t);
         lim = 0.0f;
         load = 0.0f;

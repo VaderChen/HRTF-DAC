@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "app_config.h"
 #include "ring_buffer.h"
 #include "wifi.h"
 
@@ -14,5 +15,8 @@ uint32_t airplay_rate(void);
 bool     airplay_streaming(void);
 float    airplay_get_volume(bool *mute);
 void     airplay_set_volume(float db);          // 在板子上調整：只改本機，手機上的滑桿不會跟著動
+void     airplay_poll(void);                    // 由控制任務定期呼叫：更新能否遙控
+bool     airplay_can_control(void);             // 手機已連上，且接受遙控指令
+void     airplay_media_key(media_key_t key);
 void     airplay_get_wifi(wifi_info_t *w);      // 供畫面顯示
 bool     airplay_describe(char *buf, size_t size);      // 狀態文字；從未啟用時回傳 false

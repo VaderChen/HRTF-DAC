@@ -23,6 +23,7 @@ static const char *const s_text[T_COUNT][LANG_COUNT] = {
     [T_COLOR]    = { "COLOR", "配色", "配色", "配色", "색상", "FARBE", "COULEUR", "COLOR" },
     [T_ROTATION] = { "ROTATION", "畫面旋轉", "屏幕旋转", "画面の回転", "화면 회전", "DREHUNG", "ROTATION", "ROTACIÓN" },
     [T_ROT_STD]  = { "Standard", "標準", "标准", "標準", "표준", "Standard", "Standard", "Estándar" },
+    [T_BRIGHTNESS] = { "BRIGHTNESS", "亮度", "亮度", "明るさ", "밝기", "HELLIGKEIT", "LUMINOSITÉ", "BRILLO" },
 
     [T_THEME_0]     = { "Bright", "明亮", "明亮", "ブライト", "밝음", "Hell", "Lumineux", "Luminoso" },
     [T_THEME_0 + 1] = { "Natural", "自然", "自然", "ナチュラル", "자연", "Natur", "Nature", "Natural" },
@@ -63,9 +64,9 @@ static const char *const s_text[T_COUNT][LANG_COUNT] = {
     [T_NEED_HS]   = { "Needs USB 2.0 HS port", "需要 USB 2.0 高速埠", "需要 USB 2.0 高速端口", "USB 2.0 HS 端子が必要", "USB 2.0 HS 포트 필요", "USB-2.0-HS-Port nötig", "Port USB 2.0 HS requis", "Requiere USB 2.0 HS" },
     [T_MUTED_PC]  = { "Muted by computer", "電腦已靜音", "电脑已静音", "PC でミュート中", "컴퓨터에서 음소거", "Vom PC stummgeschaltet", "Muet (ordinateur)", "Silenciado en el PC" },
 
-    [T_DRIFT]    = { "drift %d ppm", "時脈差 %d ppm", "时钟差 %d ppm", "クロック差 %d ppm", "클럭 차 %d ppm", "Drift %d ppm", "dérive %d ppm", "deriva %d ppm" },
+    [T_DRIFT]    = { "drift %+04d ppm", "時脈差 %+04d ppm", "时钟差 %+04d ppm", "クロック差 %+04d ppm", "클럭 차 %+04d ppm", "Drift %+04d ppm", "dérive %+04d ppm", "deriva %+04d ppm" },
     [T_LIMITER]  = { "limiter -%d.%d dB", "限幅 -%d.%d dB", "限幅 -%d.%d dB", "リミッター -%d.%d dB", "리미터 -%d.%d dB", "Limiter -%d.%d dB", "limiteur -%d.%d dB", "limitador -%d.%d dB" },
-    [T_DROPOUTS] = { "dropouts %u", "斷音 %u", "断音 %u", "音切れ %u", "끊김 %u", "Aussetzer %u", "coupures %u", "cortes %u" },
+    [T_DROPOUTS] = { "dropouts %02u", "斷音 %02u", "断音 %02u", "音切れ %02u", "끊김 %02u", "Aussetzer %02u", "coupures %02u", "cortes %02u" },
 
     [T_WIFI_SETUP]      = { "Connect to Wi-Fi", "連接 Wi-Fi", "连接 Wi-Fi", "Wi-Fi に接続", "Wi-Fi 연결", "Mit WLAN verbinden", "Connexion au Wi-Fi", "Conectar a Wi-Fi" },
     [T_WIFI_SCAN]       = { "Scan with your phone or join this network. A setup page opens (http://192.168.4.1).", "用手機掃描，或手動加入這個網路，就會開啟設定頁 (http://192.168.4.1)", "用手机扫描，或手动加入此网络，即可打开设置页 (http://192.168.4.1)", "スマホで読み取るか、このネットワークに接続すると設定ページが開きます (http://192.168.4.1)", "휴대폰으로 스캔하거나 이 네트워크에 연결하면 설정 페이지가 열립니다 (http://192.168.4.1)", "Mit dem Handy scannen oder diesem Netzwerk beitreten. Die Einrichtungsseite öffnet sich (http://192.168.4.1).", "Scannez avec votre téléphone ou rejoignez ce réseau. La page de configuration s'ouvre (http://192.168.4.1).", "Escanea con el móvil o conéctate a esta red. Se abrirá la página de configuración:\nhttp://192.168.4.1" },

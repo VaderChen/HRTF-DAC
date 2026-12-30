@@ -81,6 +81,7 @@ const char *hrtf_layout_name(uint32_t l);
 uint32_t    hrtf_layout_channels(uint32_t l);           // 含 LFE 的輸入聲道數
 const char *hrtf_profile_name(uint32_t p);
 const char *hrtf_room_name(uint32_t r);
+float hrtf_room_rt60(uint32_t profile, uint32_t room);      // 殘響時間 (秒)；Off 或資料尚未載入時為 0
 
 // 由低優先權任務定期呼叫：參數或取樣率改變時重建 BRIR，由 DSP 任務無縫換組。
 // 回傳 true 表示本次有進度，可再次呼叫

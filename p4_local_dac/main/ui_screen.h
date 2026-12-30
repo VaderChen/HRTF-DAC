@@ -10,6 +10,8 @@
 // 純 LVGL 畫面，不依賴硬體：韌體與主機端渲染測試共用
 typedef struct {
     bool     usb_mounted, usb_high_speed, playing, host_mute, switching;
+    bool     can_control;   // 目前的來源接受播放控制
+    bool     air_playing;   // AirPlay 的手機告知正在播放；USB 沒有這項資訊，由畫面依收到的聲音判斷
     bool     airplay;       // 聲音來源是 AirPlay；此時 wifi 有效，usb_* 與 switching 無意義
     wifi_info_t wifi;
     uint32_t rate;
@@ -24,11 +26,13 @@ typedef struct {
     uint8_t theme;          // 配色編號
     uint8_t vis;            // ui_vis_mode_t：首頁的視覺化
     uint8_t rot;            // 畫面方向，見 ui_rotate.h
+    uint8_t bright;         // 背光百分比，UI_BRIGHT_MIN ~ 100
 } ui_prefs_t;
 
 // 依 scr 所在顯示器的尺寸採用直式或橫式版面。換方向後以新的 scr 再呼叫一次，會停留在原本的頁面
 void ui_screen_create(lv_obj_t *scr, const ui_prefs_t *prefs);
 void ui_screen_set_prefs_handler(void (*changed)(const ui_prefs_t *prefs));    // 使用者改變任一項設定時呼叫；換方向時由呼叫端負責重建畫面
 void ui_screen_set_volume_handler(void (*set)(float db));  // 拖動 VOLUME 滑桿時呼叫
+void ui_screen_set_media_handler(void (*press)(media_key_t key));  // 按下上一首、播放／暫停、下一首時呼叫
 void ui_screen_update(const ui_model_t *m);     // 約每 33 ms 呼叫一次
 void ui_screen_show_page(uint32_t page);        // 0 = Main, 1 = Tune, 2 = 設定

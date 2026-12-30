@@ -35,6 +35,59 @@ static bool    s_mute;
 static _Atomic uint32_t s_notify;   // 尚未通知電腦的項目
 static _Atomic uint32_t s_vol_sent, s_vol_read;
 
+static _Atomic bool s_key_up;       // 媒體鍵已按下，放開的訊息還沒送出
+
+// 媒體鍵：先送「按下」，電腦收到後再送「放開」。只送出按鍵，由電腦決定控制哪個播放程式
+static void release_key(void)
+{
+    const uint8_t up = 0;
+    atomic_store(&s_key_up, !tud_hid_report(0, &up, sizeof(up)));
+}
+
+void tud_hid_report_complete_cb(uint8_t instance, uint8_t const *report, uint16_t len)
+{
+    (void)instance;
+    if (len > 0U && report[0] != 0U) {
+        release_key();
+    }
+}
+
+void tud_hid_report_failed_cb(uint8_t instance, hid_report_type_t type, uint8_t const *report, uint16_t len)
+{
+    (void)instance; (void)report; (void)len;
+    if (type == HID_REPORT_TYPE_INPUT) {
+        atomic_store(&s_key_up, true);          // 不確定電腦是否收到，稍後補送「放開」
+    }
+}
+
+uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t id, hid_report_type_t type, uint8_t *buf, uint16_t len)
+{
+    (void)instance; (void)id;
+    if (type != HID_REPORT_TYPE_INPUT || len == 0U) {
+        return 0;
+    }
+    buf[0] = 0;
+    return 1;
+}
+
+void tud_hid_set_report_cb(uint8_t instance, uint8_t id, hid_report_type_t type, uint8_t const *buf, uint16_t len)
+{
+    (void)instance; (void)id; (void)type; (void)buf; (void)len;
+}
+
+bool usb_audio_can_control(void)
+{
+    return !atomic_load(&s_switching) && tud_ready() && tud_speed_get() == TUSB_SPEED_HIGH;
+}
+
+void usb_audio_media_key(media_key_t key)
+{
+    if (key < MEDIA_KEYS && usb_audio_can_control() && !atomic_load(&s_key_up)) {
+        const uint8_t down = (uint8_t)(1U << key);
+        (void)tud_hid_report(0, &down, sizeof(down));       // 前一次還沒送完時略過
+    }
+}
+
 // UAC2 中斷訊息：告訴電腦音量或靜音已改變，電腦會再讀取新的數值
 static void notify_host(void)
 {
@@ -261,6 +314,9 @@ void usb_audio_poll_layout(uint8_t want)
 {
     static int64_t t_connect;
     notify_host();
+    if (atomic_load(&s_key_up) && usb_audio_can_control()) {
+        release_key();
+    }
     if (atomic_load(&s_switching)) {
         if (esp_timer_get_time() >= t_connect) {
             atomic_store(&s_layout, want);

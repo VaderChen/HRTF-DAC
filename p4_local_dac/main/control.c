@@ -19,6 +19,7 @@
 #include "audio_input.h"
 #include "audio_task.h"
 #include "hrtf_engine.h"
+#include "room_tuning.h"
 #include "ui_rotate.h"
 #include "ui_text.h"
 #include "usb_audio.h"
@@ -28,18 +29,23 @@ static const char *TAG = "ctrl";
 #define NVS_NS          "hrtf"
 #define NVS_KEY         "params"
 #define NVS_KEY_UI      "ui"        // 由低位元組起：語言、配色、首頁視覺化、畫面方向
-#define SETTINGS_VER    4U          // 第 2 版沒有 height_db；第 3 版以前 7、8 號分別是舊的 Over-Ear 與 Over-Ear+，現在只有 7 號
+#define NVS_KEY_BRIGHT  "bright"    // 背光百分比
+#define SETTINGS_VER    5U          // 第 2 版沒有 height_db；第 3 版以前 7、8 號分別是舊的 Over-Ear 與 Over-Ear+，現在只有 7 號；第 4 版以前沒有 rooms
 #define SAVE_DELAY_US   3000000     // 最後一次調整 3 秒後才寫入，避免拖動滑桿時反覆抹寫
 #define SAVE_FORCE_US   30000000    // 寫入 Flash 會暫停 CPU：播放中先等待，最長延後 30 秒
 
 typedef struct {
     uint32_t      version;
     hrtf_params_t p;
+    room_tuning_t rooms[HRTF_ROOM_COUNT];
 } settings_t;
 
 static hrtf_params_t s_saved;
+static room_tuning_t s_saved_rooms[HRTF_ROOM_COUNT];
 static _Atomic uint32_t s_ui = UI_THEME_DEFAULT << 8;
 static uint32_t      s_ui_saved;
+static _Atomic uint8_t s_bright = UI_BRIGHT_DEFAULT;
+static uint8_t       s_bright_saved = UI_BRIGHT_DEFAULT;
 static float         s_core_load[2];
 
 void control_get_ui_prefs(uint8_t *lang, uint8_t *theme, uint8_t *vis, uint8_t *rot)
@@ -54,6 +60,13 @@ void control_get_ui_prefs(uint8_t *lang, uint8_t *theme, uint8_t *vis, uint8_t *
 void control_set_ui_prefs(uint8_t lang, uint8_t theme, uint8_t vis, uint8_t rot)
 {
     atomic_store(&s_ui, (uint32_t)rot << 24 | (uint32_t)vis << 16 | (uint32_t)theme << 8 | lang);
+}
+
+uint8_t control_get_brightness(void) { return atomic_load(&s_bright); }
+
+void control_set_brightness(uint8_t pct)
+{
+    atomic_store(&s_bright, pct < UI_BRIGHT_MIN ? UI_BRIGHT_MIN : pct > 100U ? 100U : pct);
 }
 
 static bool last_run_crashed(void)
@@ -79,10 +92,14 @@ void control_load_settings(void)
     if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
         settings_t s;
         size_t len = sizeof(s);
-        memset(&s, 0, sizeof(s));           // 第 2 版較短，缺少的欄位為 0
+        memset(&s, 0, sizeof(s));           // 舊版較短，缺少的欄位為 0
         if (nvs_get_blob(h, NVS_KEY, &s, &len) == ESP_OK &&
-            ((len == sizeof(s) && (s.version == SETTINGS_VER || s.version == 3U)) || (len == offsetof(settings_t, p.height_db) && s.version == 2U))) {
+            ((len == sizeof(s) && s.version == SETTINGS_VER) || (len == offsetof(settings_t, rooms) && (s.version == 4U || s.version == 3U)) ||
+             (len == offsetof(settings_t, p.height_db) && s.version == 2U))) {
             p = s.p;
+            if (s.version >= 5U) {
+                room_tuning_import(s.rooms);
+            }
             if (s.version < 4U && p.profile == 8U) {
                 p.profile = HRTF_PROFILE_OVER_EAR;
             }
@@ -97,19 +114,26 @@ void control_load_settings(void)
             atomic_store(&s_ui, ui);
             s_ui_saved = ui;
         }
+        uint8_t bright;
+        if (nvs_get_u8(h, NVS_KEY_BRIGHT, &bright) == ESP_OK) {
+            control_set_brightness(bright);
+            s_bright_saved = control_get_brightness();
+        }
         nvs_close(h);
     }
     hrtf_params_clamp(&p);
     hrtf_engine_set_params(&p);
     s_saved = p;
+    room_tuning_export(s_saved_rooms);
 }
 
-static void save_settings(const hrtf_params_t *p)
+static void save_settings(const hrtf_params_t *p, const room_tuning_t rooms[HRTF_ROOM_COUNT])
 {
     settings_t s;
     memset(&s, 0, sizeof(s));
     s.version = SETTINGS_VER;
     s.p = *p;
+    memcpy(s.rooms, rooms, sizeof(s.rooms));
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
         if (nvs_set_blob(h, NVS_KEY, &s, sizeof(s)) == ESP_OK && nvs_commit(h) == ESP_OK) {
@@ -119,11 +143,11 @@ static void save_settings(const hrtf_params_t *p)
     }
 }
 
-static void save_ui(uint32_t v)
+static void save_ui(uint32_t v, uint8_t bright)
 {
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
-        if (nvs_set_u32(h, NVS_KEY_UI, v) == ESP_OK && nvs_commit(h) == ESP_OK) {
+        if (nvs_set_u32(h, NVS_KEY_UI, v) == ESP_OK && nvs_set_u8(h, NVS_KEY_BRIGHT, bright) == ESP_OK && nvs_commit(h) == ESP_OK) {
             ESP_LOGI(TAG, "display settings saved");
         }
         nvs_close(h);
@@ -182,7 +206,8 @@ static void print_help(void)
 {
     out("\r\n=== ESP32-P4 HRTF DAC ===\r\n"
         " h help   i status   t self-test   0 defaults   o rotate screen   R reboot\r\n"
-        " m 5.1/7.1/7.1.4/bypass/AirPlay   p input peaks   b bypass on/off   v next profile   n next room   +/- volume\r\n");
+        " m 5.1/7.1/7.1.4/bypass/AirPlay   p input peaks   b bypass on/off   v next profile   n next room   +/- volume\r\n"
+        " , previous track   / play or pause   . next track\r\n");
     out(" e/E ambience   k/K head size   w/W width   c/C center   s/S surround\r\n"
         " l/L LFE   d/D bass   x/X treble      u/U front height   (lower case = down, upper case = up)\r\n");
 }
@@ -260,8 +285,12 @@ static void handle_key(char c)
             out("screen rotation %u\r\n", rot * 90U);
             return;
         }
+        case ',': case '/': case '.':
+            audio_input_media_key(c == ',' ? MEDIA_PREV : c == '.' ? MEDIA_NEXT : MEDIA_PLAY_PAUSE);
+            out(audio_input_can_control() ? "media key sent\r\n" : "no player to control\r\n");
+            return;
         case 'R': out("reboot\r\n"); vTaskDelay(pdMS_TO_TICKS(100)); esp_restart(); return;
-        case '0': hrtf_params_default(&p); break;
+        case '0': hrtf_params_default(&p); room_tuning_reset_all(); break;
         case 'b': p.bypass = !p.bypass; break;
         case 'm':                                       // 5.1 -> 7.1 -> 7.1.4 -> BYPASS -> AirPlay -> 5.1
             if (p.layout == HRTF_LAYOUT_AIRPLAY)        { p.bypass = false; p.layout = HRTF_LAYOUT_51; }
@@ -270,7 +299,7 @@ static void handle_key(char c)
             else                                        { p.bypass = true; }
             break;
         case 'v': p.profile = (uint8_t)((p.profile + 1U) % HRTF_PROFILE_COUNT); break;
-        case 'n': p.room = (uint8_t)((p.room + 1U) % HRTF_ROOM_COUNT); break;
+        case 'n': room_tuning_select(&p, (p.room + 1U) % HRTF_ROOM_COUNT); break;
         case '+': case '=': case '-': {
             bool mute;
             audio_input_set_volume(audio_input_get_volume(&mute) + (c == '-' ? -2.0f : 2.0f));
@@ -327,6 +356,7 @@ static void control_task(void *arg)
     s_uart_vprintf = esp_log_set_vprintf(log_vprintf);
     hrtf_params_t last = s_saved;
     uint32_t last_ui = s_ui_saved;
+    uint8_t last_bright = s_bright_saved;
     int64_t changed = 0;
 
     for (;;) {
@@ -347,21 +377,27 @@ static void control_task(void *arg)
         audio_input_poll(p.layout);
         measure_cores();
         const uint32_t ui = atomic_load(&s_ui);
-        if (!params_equal(&p, &last) || ui != last_ui) {
+        const uint8_t bright = control_get_brightness();
+        if (!params_equal(&p, &last) || ui != last_ui || bright != last_bright) {
             last = p;
             last_ui = ui;
+            last_bright = bright;
             changed = esp_timer_get_time();
         }
         const int64_t age = changed ? esp_timer_get_time() - changed : 0;
         if (age > SAVE_FORCE_US || (age > SAVE_DELAY_US && !audio_input_streaming())) {
             changed = 0;
-            if (!params_equal(&p, &s_saved)) {
-                save_settings(&p);
+            room_tuning_t rooms[HRTF_ROOM_COUNT];
+            room_tuning_export(rooms);          // 改了某個房間又換回原來的房間時，只有這張表不同
+            if (!params_equal(&p, &s_saved) || memcmp(rooms, s_saved_rooms, sizeof(rooms)) != 0) {
+                save_settings(&p, rooms);
                 s_saved = p;
+                memcpy(s_saved_rooms, rooms, sizeof(rooms));
             }
-            if (ui != s_ui_saved) {
-                save_ui(ui);
+            if (ui != s_ui_saved || bright != s_bright_saved) {
+                save_ui(ui, bright);
                 s_ui_saved = ui;
+                s_bright_saved = bright;
             }
         }
         vTaskDelay(pdMS_TO_TICKS(10));

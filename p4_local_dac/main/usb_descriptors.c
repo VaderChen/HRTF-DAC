@@ -1,5 +1,6 @@
 #include <string.h>
 #include "tusb.h"
+#include "app_config.h"
 #include "hrtf_engine.h"
 #include "usb_audio.h"
 
@@ -9,12 +10,13 @@
 #define USB_PID_71                  0x4053
 #define USB_PID_714                 0x4054
 
-enum { ITF_AC = 0, ITF_AS, ITF_CDC, ITF_CDC_DATA, ITF_TOTAL };
+enum { ITF_AC = 0, ITF_AS, ITF_CDC, ITF_CDC_DATA, ITF_HID, ITF_TOTAL };
 #define EP_AUDIO_OUT                0x01
 #define EP_CDC_NOTIF                0x82
 #define EP_CDC_OUT                  0x03
 #define EP_CDC_IN                   0x83
 #define EP_AUDIO_INT                0x84        // 音量 / 靜音變更通知
+#define EP_HID                      0x85        // 媒體鍵
 
 // 5.1：FL FR FC LFE BL BR；7.1：再加 SL SR (封包內順序依位元由低到高，即 BL BR 在 SL SR 之前)
 // 7.1.4：再加 TFL TFR TBL TBR (天花板)
@@ -34,7 +36,7 @@ static tusb_desc_device_t s_device = {
     .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
     .idVendor           = USB_VID,
     .idProduct          = USB_PID_51,
-    .bcdDevice          = 0x0110,       // 描述符有變更時遞增，讓電腦重新讀取
+    .bcdDevice          = 0x0111,       // 描述符有變更時遞增，讓電腦重新讀取
     .iManufacturer      = 1,
     .iProduct           = 2,
     .iSerialNumber      = 3,
@@ -53,6 +55,28 @@ static const tusb_desc_device_qualifier_t s_qualifier = {
     .bReserved          = 0,
 };
 
+// 媒體鍵：每個位元對應一個 media_key_t，按下為 1
+static const uint8_t s_hid_report[] = {
+    HID_USAGE_PAGE(HID_USAGE_PAGE_CONSUMER),
+    HID_USAGE(HID_USAGE_CONSUMER_CONTROL),
+    HID_COLLECTION(HID_COLLECTION_APPLICATION),
+        HID_LOGICAL_MIN(0), HID_LOGICAL_MAX(1), HID_REPORT_SIZE(1), HID_REPORT_COUNT(MEDIA_KEYS),
+        HID_USAGE(HID_USAGE_CONSUMER_SCAN_PREVIOUS_TRACK),
+        HID_USAGE(HID_USAGE_CONSUMER_PLAY_PAUSE),
+        HID_USAGE(HID_USAGE_CONSUMER_SCAN_NEXT_TRACK),
+        HID_INPUT(HID_DATA | HID_VARIABLE | HID_ABSOLUTE),
+        HID_REPORT_COUNT(8 - MEDIA_KEYS),
+        HID_INPUT(HID_CONSTANT),
+    HID_COLLECTION_END,
+};
+_Static_assert(MEDIA_PREV == 0 && MEDIA_PLAY_PAUSE == 1 && MEDIA_NEXT == 2, "same order as the usages above");
+
+const uint8_t *tud_hid_descriptor_report_cb(uint8_t instance)
+{
+    (void)instance;
+    return s_hid_report;
+}
+
 #define FU_LEN(ch)          (6 + ((ch) + 1) * 4)
 #define FU_HEAD(ch, master) \
     FU_LEN(ch), TUSB_DESC_CS_INTERFACE, AUDIO_CS_AC_INTERFACE_FEATURE_UNIT, UAC_ENTITY_FEATURE, UAC_ENTITY_INPUT, U32_TO_U8S_LE(master)
@@ -66,7 +90,7 @@ static const tusb_desc_device_qualifier_t s_qualifier = {
     (TUD_AUDIO_DESC_IAD_LEN + TUD_AUDIO_DESC_STD_AC_LEN + TUD_AUDIO_DESC_CS_AC_LEN + AC_ENTITIES_LEN(ch) + TUD_AUDIO_DESC_STD_AC_INT_EP_LEN + \
      2 * TUD_AUDIO_DESC_STD_AS_INT_LEN + TUD_AUDIO_DESC_CS_AS_INT_LEN + TUD_AUDIO_DESC_TYPE_I_FORMAT_LEN + \
      TUD_AUDIO_DESC_STD_AS_ISO_EP_LEN + TUD_AUDIO_DESC_CS_AS_ISO_EP_LEN)
-#define HS_CONFIG_LEN(ch)   (TUD_CONFIG_DESC_LEN + UAC_LEN(ch) + TUD_CDC_DESC_LEN)
+#define HS_CONFIG_LEN(ch)   (TUD_CONFIG_DESC_LEN + UAC_LEN(ch) + TUD_CDC_DESC_LEN + TUD_HID_DESC_LEN)
 #define FS_CONFIG_LEN       (TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN)
 
 // 時脈為可程式：主機可讀寫取樣率、可讀時脈有效狀態。
@@ -97,6 +121,7 @@ static const tusb_desc_device_qualifier_t s_qualifier = {
     TUD_AUDIO_DESC_CS_AS_ISO_EP(AUDIO_CS_AS_ISO_DATA_EP_ATT_NON_MAX_PACKETS_OK, AUDIO_CTRL_NONE, \
                                 AUDIO_CS_AS_ISO_DATA_EP_LOCK_DELAY_UNIT_UNDEFINED, 0x0000), \
     TUD_CDC_DESCRIPTOR(ITF_CDC, 5, EP_CDC_NOTIF, 8, EP_CDC_OUT, EP_CDC_IN, 512), \
+    TUD_HID_DESCRIPTOR(ITF_HID, 6, HID_ITF_PROTOCOL_NONE, sizeof(s_hid_report), EP_HID, CFG_TUD_HID_EP_BUFSIZE, 7), \
 }
 
 static const uint8_t s_config_51[] = HS_CONFIG(6, UAC_MASK_51, FU_CHANNELS_6);
@@ -161,7 +186,7 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
 {
     (void)langid;
     static const char *const str[] = {
-        NULL, "ESP32-P4 Audio Lab", NULL, "ESP32P4-HRTF-001", "ESP32-P4 HRTF Audio", "ESP32-P4 HRTF Console",
+        NULL, "ESP32-P4 Audio Lab", NULL, "ESP32P4-HRTF-001", "ESP32-P4 HRTF Audio", "ESP32-P4 HRTF Console", "ESP32-P4 HRTF Remote",
     };
     static uint16_t desc[32];
     uint32_t n = 0;

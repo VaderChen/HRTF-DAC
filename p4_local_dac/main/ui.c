@@ -36,6 +36,12 @@ static void on_touch(esp_lcd_touch_handle_t tp, uint16_t *x, uint16_t *y, uint16
     }
 }
 
+static void get_prefs(ui_prefs_t *p)
+{
+    control_get_ui_prefs(&p->lang, &p->theme, &p->vis, &p->rot);
+    p->bright = control_get_brightness();
+}
+
 // 以 rot 方向註冊顯示器與觸控，並建立畫面。呼叫時 LVGL 任務必須未啟動或已暫停
 static bool open_display(uint8_t rot)
 {
@@ -65,7 +71,7 @@ static bool open_display(uint8_t rot)
         return false;
     }
     ui_prefs_t prefs;
-    control_get_ui_prefs(&prefs.lang, &prefs.theme, &prefs.vis, &prefs.rot);
+    get_prefs(&prefs);
     ui_screen_create(lv_display_get_screen_active(s_disp), &prefs);
     bsp_display_unlock();
     return true;
@@ -77,7 +83,7 @@ static void rotate_task(void *arg)
 {
     (void)arg;
     ui_prefs_t p;
-    control_get_ui_prefs(&p.lang, &p.theme, &p.vis, &p.rot);
+    get_prefs(&p);
     ESP_ERROR_CHECK(esp_lv_adapter_pause(-1));
     if (esp_lv_adapter_unregister_display(s_disp) == ESP_OK) {      // 同時刪除整個畫面
         if (s_touch) {
@@ -111,21 +117,30 @@ static void on_timer(lv_timer_t *t)
         .taps = m.active_taps, .underruns = a.underruns + a.dma_late,
     };
     v.volume_db = audio_input_get_volume(&v.host_mute);
+    v.can_control = audio_input_can_control();
     if (v.airplay) {
         airplay_get_wifi(&v.wifi);
+        v.air_playing = airplay_streaming();
     }
     memcpy(v.in_peak, m.in_peak, sizeof(v.in_peak));
     memcpy(v.out_peak, m.out_peak, sizeof(v.out_peak));
     ui_screen_update(&v);
 
     ui_prefs_t p;                       // 由設定頁或單鍵指令改變
-    control_get_ui_prefs(&p.lang, &p.theme, &p.vis, &p.rot);
+    get_prefs(&p);
     if (p.rot != s_rot && !s_rotating) {
         s_rotating = xTaskCreatePinnedToCore(rotate_task, "rotate", ROTATE_TASK_STACK_SIZE, NULL, UI_TASK_PRIORITY, NULL, UI_TASK_CORE) == pdPASS;
     }
 }
 
-static void on_prefs(const ui_prefs_t *p) { control_set_ui_prefs(p->lang, p->theme, p->vis, p->rot); }
+static void on_prefs(const ui_prefs_t *p)
+{
+    control_set_ui_prefs(p->lang, p->theme, p->vis, p->rot);
+    if (p->bright != control_get_brightness()) {
+        control_set_brightness(p->bright);
+        bsp_display_brightness_set(control_get_brightness());
+    }
+}
 
 // 等同 bsp_display_start_with_config()，但自行保存面板與觸控的控制代碼，以便換方向時重新註冊
 static bool start_display(uint8_t rot)
@@ -150,9 +165,10 @@ static bool start_display(uint8_t rot)
 void ui_start(void)
 {
     ui_prefs_t p;
-    control_get_ui_prefs(&p.lang, &p.theme, &p.vis, &p.rot);
+    get_prefs(&p);
     ui_screen_set_prefs_handler(on_prefs);
     ui_screen_set_volume_handler(audio_input_set_volume);
+    ui_screen_set_media_handler(audio_input_media_key);
     if (!start_display(p.rot)) {
         ESP_LOGE(TAG, "display init failed, audio keeps running");
         return;
@@ -162,6 +178,6 @@ void ui_start(void)
         ESP_LOGE(TAG, "LVGL task failed, audio keeps running");
         return;
     }
-    bsp_display_brightness_set(80);
+    bsp_display_brightness_set(p.bright);
     ESP_LOGI(TAG, "dashboard ready");
 }

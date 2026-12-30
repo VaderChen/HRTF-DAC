@@ -1,5 +1,5 @@
 // 於電腦上渲染儀表板畫面，並以模擬觸控檢查操作 (不需要硬體)。參數：輸出目錄、語言、配色、方向 (0 = 直式、1 = 橫式)
-// 輸出 XRGB8888 原始檔 (直式 480x800、橫式 800x480)：main、main71、main714、tune、settings、選擇泡泡 pick_*、
+// 輸出 XRGB8888 原始檔 (直式 480x800、橫式 800x480)：main、main71、main714、tune、tune_cinema、tune_hall、tune_off、settings、選擇泡泡 pick_*、
 // AirPlay (airplay、wifi_setup、wifi_failed、wifi_connecting、wifi_connected、wifi_noradio) 與四種視覺化 vis1 ~ vis4
 #include <math.h>
 #include <stdio.h>
@@ -7,6 +7,7 @@
 #include <string.h>
 #include "hrtf_engine.h"
 #include "lvgl.h"
+#include "room_tuning.h"
 #include "ui_screen.h"
 
 static uint32_t s_fb[480 * 800];
@@ -24,6 +25,7 @@ static void run(int frames, const ui_model_t *m)
 
 // --- 模擬觸控 ---
 static lv_point_t s_finger;
+static uint8_t    s_lang;
 static bool       s_down;
 static void read_touch(lv_indev_t *i, lv_indev_data_t *d) { (void)i; d->point = s_finger; d->state = s_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED; }
 
@@ -69,6 +71,25 @@ static int32_t status_gap(void)     // 狀態文字與標題的距離，兩者�
     return b.x1 - a.x2;
 }
 
+static uint32_t count_text(lv_obj_t *o, const char *text)
+{
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return 0;
+    uint32_t n = lv_obj_check_type(o, &lv_label_class) && strcmp(lv_label_get_text(o), text) == 0;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) n += count_text(lv_obj_get_child(o, (int32_t)i), text);
+    return n;
+}
+static lv_obj_t *find_part(lv_obj_t *o, const char *text)
+{
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return NULL;
+    if (lv_obj_check_type(o, &lv_label_class) && strncmp(lv_label_get_text(o), text, strlen(text)) == 0) return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) {
+        lv_obj_t *f = find_part(lv_obj_get_child(o, (int32_t)i), text);
+        if (f) return f;
+    }
+    return NULL;
+}
+static bool shows(const char *text) { return find_text(lv_screen_active(), text) != NULL; }
+
 static bool bubble_open(void) { return lv_obj_get_child_count(lv_layer_top()) != 0; }
 
 static void swipe_text(const char *text, int32_t dx, const ui_model_t *m)      // 泡泡開啟時只找泡泡內的文字
@@ -81,6 +102,26 @@ static void swipe_text(const char *text, int32_t dx, const ui_model_t *m)      /
     touch((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, dx, m);
 }
 static void tap_text(const char *text, const ui_model_t *m) { swipe_text(text, 0, m); }
+
+static lv_obj_t *find_rooms(lv_obj_t *o)        // 房間的按鈕列：第一個選項為 Off 的按鈕矩陣
+{
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return NULL;
+    if (lv_obj_check_type(o, &lv_buttonmatrix_class) && strcmp(lv_buttonmatrix_get_button_text(o, 0), ui_text(s_lang, T_ROOM_0)) == 0) return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) {
+        lv_obj_t *f = find_rooms(lv_obj_get_child(o, (int32_t)i));
+        if (f) return f;
+    }
+    return NULL;
+}
+static void tap_room(uint32_t r, const ui_model_t *m)
+{
+    lv_obj_t *b = find_rooms(lv_screen_active());
+    CHECK(b != NULL);
+    if (!b) return;
+    lv_area_t a;
+    lv_obj_get_coords(b, &a);
+    touch(a.x1 + lv_area_get_width(&a) * (int32_t)(2U * r + 1U) / (2 * HRTF_ROOM_COUNT), (a.y1 + a.y2) / 2, 0, m);
+}
 
 static void shot(const char *dir, const char *name, const ui_model_t *m)
 {
@@ -123,6 +164,12 @@ static void engine_feed(int blocks)
     }
 }
 
+static ui_prefs_t s_got;       // 畫面最近一次回報的設定
+static int s_calls;
+static void on_prefs(const ui_prefs_t *p) { s_got = *p; s_calls++; }
+static int s_keys[MEDIA_KEYS];
+static void on_media(media_key_t k) { s_keys[k]++; }
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : ".";
@@ -135,17 +182,101 @@ int main(int argc, char **argv)
     lv_indev_t *finger = lv_indev_create();
     lv_indev_set_type(finger, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(finger, read_touch);
+    const bool engine = engine_start();
     hrtf_params_t p; hrtf_params_default(&p); hrtf_engine_set_params(&p);
-    const ui_prefs_t prefs = { .lang = (uint8_t)(argc > 2 ? atoi(argv[2]) : 0), .theme = (uint8_t)(argc > 3 ? atoi(argv[3]) : 0), .rot = rot };
+    const ui_prefs_t prefs = { .lang = (uint8_t)(argc > 2 ? atoi(argv[2]) : 0), .theme = (uint8_t)(argc > 3 ? atoi(argv[3]) : 0), .rot = rot, .bright = 80 };
+    ui_screen_set_prefs_handler(on_prefs);
+    ui_screen_set_media_handler(on_media);
+    s_lang = prefs.lang;
     ui_screen_create(lv_screen_active(), &prefs);
-    ui_model_t m = { .usb_mounted = true, .usb_high_speed = true, .playing = true, .rate = 48000, .volume_db = -12, .in_peak = {0.4f, 0.35f, 0.6f, 0.95f, 0.08f, 0.05f, 0.12f, 0.1f, 0.2f, 0.15f, 0.06f, 0.04f},
+    ui_model_t m = { .usb_mounted = true, .usb_high_speed = true, .can_control = true, .playing = true, .rate = 48000, .volume_db = -12, .in_peak = {0.4f, 0.35f, 0.6f, 0.95f, 0.08f, 0.05f, 0.12f, 0.1f, 0.2f, 0.15f, 0.06f, 0.04f},
                      .out_peak = {0.5f, 0.42f}, .limiter_db = -1.3f, .load_pct = 41, .drift_ppm = -23, .taps = 1536 };
     shot(dir, "main", &m);
     p.layout = HRTF_LAYOUT_71; p.profile = HRTF_PROFILE_OVER_EAR; m.volume_db = -17.5f; hrtf_engine_set_params(&p); shot(dir, "main71", &m);
     p.layout = HRTF_LAYOUT_714; hrtf_engine_set_params(&p); shot(dir, "main714", &m);
+    // 播放控制：各送出一次對應的按鍵；沒有可控制的來源時不動作
+    {
+        #define PLAYING() (shows(LV_SYMBOL_PAUSE) && !shows(LV_SYMBOL_PLAY))
+        #define PAUSED()  (shows(LV_SYMBOL_PLAY) && !shows(LV_SYMBOL_PAUSE))
+        ui_model_t s = m, q = m;                                // 有聲音、完全無聲
+        memset(q.in_peak, 0, sizeof(q.in_peak));
+        run(10, &s); CHECK(PLAYING());
+        tap_text(LV_SYMBOL_PREV, &s); CHECK(s_keys[0] == 1 && s_keys[1] == 0 && s_keys[2] == 0 && PLAYING());
+        tap_text(LV_SYMBOL_NEXT, &s); CHECK(s_keys[0] == 1 && s_keys[1] == 0 && s_keys[2] == 1 && PLAYING());
+        run(80, &q); CHECK(PLAYING()); run(100, &s); CHECK(PLAYING());                      // 換首時的無聲
+        run(35, &q); CHECK(PLAYING()); run(5, &s); run(35, &q); CHECK(PLAYING()); run(15, &q); CHECK(PAUSED());     // 電腦端暫停
+        run(4, &s); run(2, &q); CHECK(PAUSED()); run(12, &s); CHECK(PLAYING());             // 極短的聲音不算；電腦端開始播放
+        s.in_peak[0] = 1.0e-6f; for (int c = 1; c < (int)AUDIO_IN_CHANNELS; c++) s.in_peak[c] = 0; run(100, &s); CHECK(PLAYING());     // 很小聲仍是播放中
+        s = m; run(5, &s);
+
+        tap_text(LV_SYMBOL_PAUSE, &s); CHECK(s_keys[MEDIA_PLAY_PAUSE] == 1 && PAUSED());    // 立即換圖示
+        run(10, &s); CHECK(PAUSED()); run(300, &q); CHECK(PAUSED());
+        tap_text(LV_SYMBOL_PLAY, &q); CHECK(s_keys[MEDIA_PLAY_PAUSE] == 2 && PLAYING());
+        run(60, &q); CHECK(PLAYING()); run(300, &s); CHECK(PLAYING());                      // 2 秒後才有聲音
+        tap_text(LV_SYMBOL_PAUSE, &s); run(10, &q); CHECK(PAUSED());
+        tap_text(LV_SYMBOL_PLAY, &q); run(20, &q); CHECK(PLAYING()); run(60, &s); CHECK(PLAYING());     // 暫停後馬上再播放
+        tap_text(LV_SYMBOL_PAUSE, &s); run(60, &s); CHECK(PAUSED()); run(60, &s); CHECK(PLAYING());     // 播放程式沒有反應：改回實際狀態
+        run(60, &q); tap_text(LV_SYMBOL_PLAY, &q); run(100, &q); CHECK(PLAYING()); run(80, &q); CHECK(PAUSED());
+
+        ui_model_t air = m; air.airplay = true; air.wifi.state = WIFI_ST_CONNECTED;                     // AirPlay 以手機告知的為準
+        air.air_playing = true;  run(2, &air); CHECK(PLAYING());
+        air.air_playing = false; run(2, &air); CHECK(PAUSED());
+        tap_text(LV_SYMBOL_PLAY, &air); CHECK(PLAYING()); air.air_playing = true; run(200, &air); CHECK(PLAYING());
+
+        shot(dir, "media_play", &m); run(60, &q); shot(dir, "media_pause", &q);
+        ui_model_t off = m; off.can_control = false; run(2, &off); CHECK(PAUSED());
+        memset(s_keys, 0, sizeof(s_keys));
+        tap_text(LV_SYMBOL_PREV, &off); tap_text(LV_SYMBOL_PLAY, &off); tap_text(LV_SYMBOL_NEXT, &off);
+        CHECK(s_keys[0] == 0 && s_keys[1] == 0 && s_keys[2] == 0 && PAUSED());
+        shot(dir, "media_off", &off);
+        run(20, &m); tap_text(LV_SYMBOL_NEXT, &m); CHECK(s_keys[MEDIA_NEXT] == 1 && PLAYING());
+        lv_area_t b, f;
+        lv_obj_get_coords(lv_obj_get_parent(find_text(lv_screen_active(), LV_SYMBOL_PAUSE)), &b); lv_obj_get_coords(find_part(lv_screen_active(), "DSP "), &f);
+        CHECK(b.y2 < f.y1 && lv_area_get_height(&b) >= 48);
+    }
     p.bass_db = 2.5f; p.surround_db = -3; p.bypass = true; hrtf_engine_set_params(&p);
     ui_screen_show_page(1); shot(dir, "tune", &m);
+
+    // 房間：每個房間各有一組值，切換時滑桿跟著變；調整過的值各自記住，頭圍與前方高度共用
+    const char *room[HRTF_ROOM_COUNT];
+    for (uint32_t i = 0; i < HRTF_ROOM_COUNT; i++) room[i] = ui_text(prefs.lang, T_ROOM_0 + i);
+    const hrtf_params_t studio = p;
+    #define PICK(r) do { tap_room(r, &m); hrtf_engine_get_params(&p); CHECK(p.room == (r)); } while (0)
+    PICK(HRTF_ROOM_CINEMA); shot(dir, "tune_cinema", &m);
+    CHECK(p.lfe_db == 10.0f && p.surround_db == 1.5f && p.treble_db == -1.5f && p.bass_db == 0.0f);
+    CHECK(shows("+10.0 dB") && shows("+1.5 dB") && shows("-1.5 dB") && (!engine || shows("0.32 s / 100%")));
+    p.treble_db = 3.0f; p.head_cm = 60.0f; p.height_db = -2.0f; p.ambience = 0.5f; hrtf_engine_set_params(&p); run(2, &m);
+    CHECK(!engine || shows("0.32 s / 50%"));
+    PICK(HRTF_ROOM_HALL); shot(dir, "tune_hall", &m);
+    CHECK(p.width == 1.15f && p.center_db == -1.5f && p.treble_db == -1.0f && p.ambience == 1.0f && p.lfe_db == HRTF_LFE_DEFAULT_DB);
+    CHECK(p.head_cm == 60.0f && p.height_db == -2.0f && (!engine || shows("0.90 s / 100%")));
+    PICK(HRTF_ROOM_OFF); shot(dir, "tune_off", &m); CHECK(count_text(lv_screen_active(), room[0]) == 1);       // 殘響欄顯示「關閉」
+    PICK(HRTF_ROOM_CINEMA); CHECK(p.treble_db == 3.0f && p.ambience == 0.5f && p.lfe_db == 10.0f);
+    room_tuning_t saved[HRTF_ROOM_COUNT];
+    room_tuning_export(saved); CHECK(saved[HRTF_ROOM_STUDIO].bass_db == 2.5f && saved[HRTF_ROOM_STUDIO].surround_db == -3.0f);
+    tap_text(ui_text(prefs.lang, T_RESET), &m); hrtf_engine_get_params(&p);         // 只重設目前的房間
+    CHECK(p.room == HRTF_ROOM_CINEMA && p.treble_db == -1.5f && p.ambience == 1.0f && p.head_cm == studio.head_cm && p.height_db == 0.0f);
+    PICK(HRTF_ROOM_STUDIO); CHECK(p.bass_db == 2.5f && p.surround_db == -3.0f && p.layout == studio.layout && p.profile == studio.profile && p.bypass);
+    room_tuning_reset_all(); room_tuning_import(saved);
+    PICK(HRTF_ROOM_CINEMA); CHECK(p.treble_db == 3.0f); PICK(HRTF_ROOM_STUDIO);     // 存檔後讀回
     ui_screen_show_page(2); shot(dir, "settings", &m);
+    // 亮度：拖到兩端不超出範圍，換語言後保留
+    {
+        lv_area_t a;
+        CHECK(shows(ui_text(prefs.lang, T_BRIGHTNESS)) && shows("80%"));
+        lv_obj_update_layout(lv_screen_active());
+        lv_obj_get_coords(find_text(lv_screen_active(), "80%"), &a);
+        const int32_t y = a.y2 + 20, right = a.x2 - 14, left = lv_display_get_horizontal_resolution(d) - 16 - (rot & 1 ? 768 : 448) + 88;
+        const int calls = s_calls;
+        touch(left + (right - left) * 7 / 9, y, -(right - left) / 3, &m); CHECK(s_calls > calls && s_got.bright > 40 && s_got.bright < 65 && !shows("80%"));
+        shot(dir, "bright_mid", &m);
+        touch(left + (right - left) * (s_got.bright - 10) / 90, y, -400, &m); CHECK(s_got.bright == UI_BRIGHT_MIN && shows("10%"));
+        touch(left, y, 760, &m); CHECK(s_got.bright == 100 && shows("100%"));
+        CHECK(s_got.lang == prefs.lang && s_got.theme == prefs.theme && s_got.rot == prefs.rot && s_got.vis == prefs.vis);
+        ui_prefs_t low = prefs; low.bright = 0;
+        lv_obj_clean(lv_screen_active()); ui_screen_create(lv_screen_active(), &low); run(3, &m); CHECK(shows("10%"));       // 停留在設定頁，並修正過低的值
+        lv_obj_clean(lv_screen_active()); ui_screen_create(lv_screen_active(), &prefs); run(3, &m); CHECK(shows("80%"));
+    }
     // 設定頁的三個泡泡；開啟後點泡泡以外的地方關閉
     static const char *const prefs_shot[3] = { "pick_language", "pick_color", "pick_rotation" };
     const uint32_t titles[3] = { T_LANGUAGE, T_COLOR, T_ROTATION };
@@ -173,12 +304,12 @@ int main(int argc, char **argv)
     a.airplay = true; a.playing = false; a.rate = 44100;
     memset(a.in_peak, 0, sizeof(a.in_peak)); memset(a.out_peak, 0, sizeof(a.out_peak));
     a.wifi = (wifi_info_t){ .state = WIFI_ST_SETUP, .ap_ssid = "HRTF-DAC-1A2B", .ap_pass = "k7mq2vxn4p", .ssid = "Example Home 2.4G", .ip = "192.168.1.123", .radio = "2.12.3" };
-    shot(dir, "wifi_setup", &a);
+    a.can_control = false; shot(dir, "wifi_setup", &a);
     a.wifi.failed = true; shot(dir, "wifi_failed", &a);
     a.wifi.failed = false; a.wifi.state = WIFI_ST_CONNECTING; shot(dir, "wifi_connecting", &a);
     a.wifi.state = WIFI_ST_CONNECTED; shot(dir, "wifi_connected", &a);
     a.playing = true; memcpy(a.in_peak, m.in_peak, 2 * sizeof(float)); memcpy(a.out_peak, m.out_peak, sizeof(a.out_peak));
-    s_ms += 9000; shot(dir, "airplay", &a);
+    s_ms += 9000; a.can_control = a.air_playing = true; shot(dir, "airplay", &a);
     CHECK(lv_obj_get_child_count(lv_layer_top()) == 0);        // 自動關閉
     a.wifi.state = WIFI_ST_CONNECTING; shot(dir, "airplay_lost", &a);
     CHECK(lv_obj_get_child_count(lv_layer_top()) == 0);    // 短暫斷線時不顯示
@@ -202,6 +333,45 @@ int main(int argc, char **argv)
     c.playing = true; memset(c.in_peak, 0, sizeof(c.in_peak)); run(1, &c); CHECK(status_has("/ 12 ch"));   // 重新開始，還沒有聲音
     c.usb_mounted = false; shot(dir, "no_usb", &c); CHECK(!status_label());
 
+    // 底部的狀態：兩排，數字改變時每一排的寬度都不變，也不會折行
+    {
+        static const struct { float drift, lim, load; uint32_t drop; } f[] = {
+            { 0, 0, 41, 0 }, { 11.4f, -1.1f, 11, 1 }, { -238.0f, -8.8f, 48, 88 }, { -0.4f, -0.04f, 60, 9 }, { 5000, -30, 99, 1234 }, { -5000, -9.9f, 7, 11 },
+        };
+        static const char *const drift[] = { "+000", "+011", "-238", "+000", "+999", "-999" }, *const drop[] = { "00", "01", "88", "09", "99", "11" };
+        int32_t w0[2] = { 0 }, x0 = 0;
+        ui_model_t s = m;
+        for (size_t i = 0; i < sizeof(f) / sizeof(f[0]); i++) {
+            s.drift_ppm = f[i].drift; s.limiter_db = f[i].lim; s.load_pct = f[i].load; s.underruns = f[i].drop;
+            run(31, &s);
+            lv_obj_t *o = find_part(lv_screen_active(), "DSP ");
+            CHECK(o != NULL);
+            if (!o) break;
+            const char *t = lv_label_get_text(o), *second = strchr(t, '\n');
+            char want[64];
+            CHECK(second && !strchr(second + 1, '\n'));
+            if (!second) break;
+            snprintf(want, sizeof(want), "%s ppm", drift[i]); CHECK(strstr(second, want) != NULL);
+            CHECK(strcmp(t + strlen(t) - 2, drop[i]) == 0);
+            char row[2][128];
+            snprintf(row[0], sizeof(row[0]), "%.*s", (int)(second - t), t); snprintf(row[1], sizeof(row[1]), "%s", second + 1);
+            const lv_font_t *font = lv_obj_get_style_text_font(o, 0);
+            for (int k = 0; k < 2; k++) {
+                lv_point_t size;
+                lv_text_get_size(&size, row[k], font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+                const int32_t w = size.x;
+                if (i == 0) w0[k] = w;
+                CHECK(w == w0[k] && w <= lv_obj_get_width(o));
+            }
+            uint32_t letters = 0;
+            for (const char *c = t; *c; c++) letters += (*c & 0xC0) != 0x80;
+            lv_point_t at; lv_label_get_letter_pos(o, letters - 1U, &at);
+            if (i == 0) x0 = at.x;
+            CHECK(at.x == x0);
+        }
+        shot(dir, "foot", &s);
+    }
+
     // 電平只重畫變動的部分，結果要與整頁重畫相同
     static uint8_t partial[sizeof(s_fb)];
     ui_model_t v = m;
@@ -222,7 +392,7 @@ int main(int argc, char **argv)
     printf("%d ok, %d failed\n", s_ok, s_bad);
     if (s_bad) return 1;
 
-    if (!engine_start()) {
+    if (!engine) {
         printf("找不到 main/brir_data.bin，略過視覺化\n");
         return 0;
     }

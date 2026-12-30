@@ -14,6 +14,7 @@
 #include "freertos/task.h"
 #include "mdns.h"
 #include "mdns_airplay.h"
+#include "rtsp_remote.h"
 #include "rtsp_server.h"
 #include "settings.h"
 #include "sound_engine.h"
@@ -26,7 +27,7 @@ static const char *TAG = "airplay";
 #define TASK_CORE           0       // 必須與 USB 中斷、控制任務同一核心，見 audio_input_poll()
 
 static ring_t *s_ring;
-static _Atomic bool  s_active, s_streaming, s_mute, s_ready, s_failed;
+static _Atomic bool  s_active, s_streaming, s_mute, s_ready, s_failed, s_remote;
 static _Atomic float s_volume_db = -12.0f;
 static TaskHandle_t  s_feed_task, s_net_task;
 
@@ -138,6 +139,7 @@ void airplay_init(ring_t *ring) { s_ring = ring; }
 void airplay_set_active(bool on)
 {
     atomic_store(&s_active, on);
+    atomic_store(&s_remote, false);
     if (s_net_task) {
         xTaskNotifyGive(s_net_task);
     } else if (on && xTaskCreatePinnedToCoreWithCaps(net_task, "air_net", 6144, NULL, NET_TASK_PRIORITY, &s_net_task, TASK_CORE,
@@ -171,6 +173,32 @@ float airplay_get_volume(bool *mute)
 {
     *mute = atomic_load(&s_mute);
     return atomic_load(&s_volume_db);
+}
+
+// =============================================================================
+// 播放控制：經由 AirPlay 的事件連線送回手機
+// =============================================================================
+void airplay_poll(void)
+{
+    static uint8_t n;
+    if (atomic_load(&s_ready) && n++ % 20U == 0U) {     // 會等待 RTSP 的鎖，因此不由畫面查詢
+        rtsp_remote_status_t r;
+        rtsp_remote_get_status(&r);
+        atomic_store(&s_remote, r.connected);
+    }
+}
+
+bool airplay_can_control(void) { return atomic_load(&s_remote); }
+
+void airplay_media_key(media_key_t key)
+{
+    static const uint8_t command[MEDIA_KEYS] = { [MEDIA_PREV] = 5, [MEDIA_PLAY_PAUSE] = 2, [MEDIA_NEXT] = 4 };      // 編號見 rtsp_remote.h
+    if (key < MEDIA_KEYS && atomic_load(&s_remote)) {
+        const esp_err_t err = rtsp_remote_enqueue(command[key], NULL);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "remote: %s", esp_err_to_name(err));
+        }
+    }
 }
 
 uint32_t airplay_rate(void)      { return sound_engine_rate(); }

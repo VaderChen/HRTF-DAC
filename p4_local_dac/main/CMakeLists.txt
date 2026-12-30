@@ -17,6 +17,7 @@ idf_component_register(
         "ui_decor.c"
         "vis_dsp.c"
         "hrtf_engine.c"
+        "room_tuning.c"
         "center_eq.c"
         "fft_conv.c"
         "late_reverb.c"
