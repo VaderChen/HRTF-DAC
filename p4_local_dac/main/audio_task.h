@@ -9,7 +9,7 @@ typedef struct {
     uint32_t rate;                  // 來源的取樣率
     uint32_t out_rate;              // I2S 輸出的取樣率
     uint32_t scope_rate;            // hrtf_engine_read_scope() 的取樣率 (44.1 或 48 kHz)
-    bool     exact;                 // 立體聲直通且沒有任何換算：取樣率相同、音量 0 dB
+    bool     exact;                 // 立體聲模式且沒有任何換算：取樣率相同、音量 0 dB、寬度、音調與數位增益為預設值
     bool     host_clock;            // 電腦依照板子的時脈傳送，不需重取樣
     float    load_avg, load_peak;   // Core 1 DSP 負載 %
     float    drift_ppm;

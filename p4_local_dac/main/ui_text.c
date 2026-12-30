@@ -27,6 +27,8 @@ static const char *const s_text[T_COUNT][LANG_COUNT] = {
     [T_BRIGHTNESS] = { "BRIGHTNESS", "亮度", "亮度", "明るさ", "밝기", "HELLIGKEIT", "LUMINOSITÉ", "BRILLO" },
 
     [T_OUT_RATE]   = { "OUTPUT SAMPLE RATE", "輸出取樣率", "输出采样率", "出力サンプルレート", "출력 샘플 레이트", "AUSGABE-ABTASTRATE", "FRÉQUENCE DE SORTIE", "FRECUENCIA DE SALIDA" },
+    [T_BOOST]      = { "DIGITAL GAIN (reduces dynamic range)", "數位增益（開啟會降低動態範圍）", "数字增益（开启会降低动态范围）", "デジタルゲイン（ダイナミックレンジ縮小）", "디지털 게인 (켜면 다이내믹 레인지 감소)", "DIGITAL-GAIN (verringert die Dynamik)", "GAIN NUMÉRIQUE (réduit la dynamique)", "GANANCIA DIGITAL (reduce la dinámica)" },
+    [T_ORIGINAL]   = { "Original", "原始", "原始", "オリジナル", "원본", "Original", "Original", "Original" },
     [T_AUTO]       = { "Auto", "自動", "自动", "自動", "자동", "Auto", "Auto", "Auto" },
 
     [T_THEME_0]     = { "Bright", "明亮", "明亮", "ブライト", "밝음", "Hell", "Lumineux", "Luminoso" },

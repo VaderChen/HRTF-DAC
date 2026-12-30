@@ -78,6 +78,8 @@ void hrtf_params_clamp(hrtf_params_t *p);
 void hrtf_engine_set_params(const hrtf_params_t *p);    // 任意任務可呼叫
 void hrtf_engine_get_params(hrtf_params_t *p);
 void hrtf_engine_set_host_volume(float db, bool mute);  // UAC2 Feature Unit
+void hrtf_engine_set_boost(float db);                   // 數位增益 0 ~ +6 dB，超過滿刻度的峰值由限幅器壓低；BYPASS 時不套用
+float hrtf_engine_get_boost(void);
 const char *hrtf_layout_name(uint32_t l);
 uint32_t    hrtf_layout_channels(uint32_t l);           // 含 LFE 的輸入聲道數
 const char *hrtf_profile_name(uint32_t p);
@@ -93,8 +95,10 @@ void hrtf_engine_set_rate(uint32_t fs);
 void hrtf_engine_set_max_parts(uint32_t parts);         // 過載保護：限制卷積分割數 (4 的倍數)
 void hrtf_engine_process(const int32_t in[][AUDIO_IN_CHANNELS], float *out_l, float *out_r);
 void hrtf_engine_read_meters(hrtf_meters_t *m);         // 任意任務可呼叫
-// 立體聲直通：取得音量 (電腦 x 本機)；更新電平表與波形，decim 為取樣率相對 44.1 / 48 kHz 的倍數 (n 須為其倍數)
+// 立體聲模式：取得音量 (電腦 x 本機)；更新電平表與波形，decim 為取樣率相對 44.1 / 48 kHz 的倍數 (n 須為其倍數)
 float hrtf_engine_output_gain(void);
-void hrtf_engine_note_stereo(const int32_t (*x)[2], uint32_t n, uint32_t decim, float gain);
+void hrtf_engine_note_stereo(const int32_t (*x)[2], uint32_t n, uint32_t decim, float gain);     // 輸入與輸出只差音量
+void hrtf_engine_note_input(const int32_t (*x)[2], uint32_t n);                                   // 有調整音調時，輸入與輸出分開更新
+void hrtf_engine_note_output(const float (*x)[2], uint32_t n, uint32_t decim, float gain, float limit);  // x：已乘上音量 gain 與限幅；limit 為限幅增益
 void hrtf_engine_read_scope(float (*dst)[2], uint32_t n);        // 最近 n 個輸出樣本 (最舊的在前，已除去音量)，n <= 4096，供畫面使用
 void hrtf_engine_read_input_hold(float pk[AUDIO_IN_CHANNELS]);  // 上次呼叫以來的輸入最大峰值 (檢查電腦送出哪些聲道)

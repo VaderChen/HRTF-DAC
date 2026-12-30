@@ -14,6 +14,7 @@
 #include "hrtf_engine.h"
 #include "rate_conv.h"
 #include "resampler.h"
+#include "stereo_tone.h"
 
 static const char *TAG = "audio";
 
@@ -156,7 +157,7 @@ static DSP_HOT void to_i32(const float (*x)[2], uint32_t n, int32_t *out)
     dith = s;
 }
 
-// 立體聲直通、取樣率不變：音量 0 dB 時逐位元相同，否則以整數相乘 (捨入誤差在 32-bit 的最低位)
+// 立體聲模式不需任何處理時：音量 0 dB 時逐位元相同，否則以整數相乘 (捨入誤差在 32-bit 的最低位)
 #define GAIN_ONE (1U << 30)
 static DSP_HOT void scale_i32(int32_t *x, uint32_t n, uint32_t g0, uint32_t g1)
 {
@@ -181,7 +182,7 @@ static DSP_HOT void scale_i32(int32_t *x, uint32_t n, uint32_t g0, uint32_t g1)
 
 typedef struct {
     uint32_t fs, out, level;        // 來源與輸出取樣率、來源是基本取樣率的 2^level 倍
-    bool     stereo;                // 立體聲直通
+    bool     stereo;                // 立體聲模式
     bool     host_clock;            // 電腦依回授調整傳送速度
     bool     usb;
     float    target;                // 目標水位
@@ -189,12 +190,10 @@ typedef struct {
 } plan_t;
 
 // 直通 (BYPASS) 不做任何處理，因此也不轉換取樣率
-static uint32_t output_for(uint32_t fs)
+static uint32_t output_for(uint32_t fs, bool bypass)
 {
     const uint32_t want = atomic_load(&s_want_out);
-    hrtf_params_t p;
-    hrtf_engine_get_params(&p);
-    return (want && !p.bypass) ? want : fs;
+    return (want && !bypass) ? want : fs;
 }
 
 static void configure(plan_t *p, bool stereo, uint32_t fs, uint32_t out, bool usb, bool host_clock)
@@ -218,6 +217,7 @@ static void configure(plan_t *p, bool stereo, uint32_t fs, uint32_t out, bool us
         .budget = (float)(B << lv) / (float)fs * (float)esp_rom_get_cpu_ticks_per_us() * 1.0e6f,
     };
     rc_config(fs, out, !host_clock);
+    st_reset(fs);
     i2s_fill();
     ring_open(s_ring, width);
     atomic_store(&s_rate, fs);
@@ -244,7 +244,7 @@ static void audio_task(void *arg)
     plan_t p = {0};
     drift_t drift;
     drift_reset(&drift, 1.0f);
-    bool playing = false, testing = false, follow = true, dry = false;
+    bool playing = false, testing = false, follow = true, dry = false, exact = false;
     uint32_t test_pos = 0, over = 0, stray = 0, drops = 0, gain_q = 0;
     float avg = 0.0f, gain = 0.0f;
     int64_t t_write = 0;
@@ -260,7 +260,9 @@ static void audio_task(void *arg)
         if (stereo != p.stereo || usb != p.usb || fs != p.fs) {
             follow = true;                              // 新的連線或取樣率：重新嘗試由電腦調整
         }
-        const uint32_t want_out = output_for(fs);
+        hrtf_params_t set;
+        hrtf_engine_get_params(&set);
+        const uint32_t want_out = output_for(fs, set.bypass);
         if (stereo != p.stereo || usb != p.usb || fs != p.fs || want_out != p.out || (usb && follow) != p.host_clock) {
             configure(&p, stereo, fs, want_out, usb, usb && follow);
             playing = dry = false;
@@ -335,24 +337,44 @@ static void audio_task(void *arg)
             }
             const uint32_t t0 = esp_cpu_get_cycle_count();
             if (p.stereo) {
-                hrtf_engine_note_stereo((const int32_t (*)[2])in.pair, n, 1U << p.level, volume);
-                if (rc_bypassed()) {
-                    const uint32_t g = volume >= 1.0f ? GAIN_ONE : (uint32_t)(volume * (float)GAIN_ONE);
+                const bool tone = set.bypass ? st_update(1.0f, 0.0f, 0.0f, 0.0f) : st_update(set.width, set.bass_db, set.treble_db, hrtf_engine_get_boost());
+                const float g1 = rc_bypassed() ? volume : fminf(volume, CONVERT_GAIN_MAX);
+                exact = !tone && rc_bypassed();
+                if (tone) {
+                    hrtf_engine_note_input((const int32_t (*)[2])in.pair, n);
+                } else {
+                    hrtf_engine_note_stereo((const int32_t (*)[2])in.pair, n, 1U << p.level, g1);
+                }
+                if (exact) {
+                    const uint32_t g = g1 >= 1.0f ? GAIN_ONE : (uint32_t)(g1 * (float)GAIN_ONE);
                     scale_i32(&in.pair[0][0], n, gain_q, g);
                     gain_q = g;
-                    gain = volume;
                     data = in.pair;
+                    st_keep(in.pair, n, false);
                 } else {
-                    const float g1 = fminf(volume, CONVERT_GAIN_MAX), scale = 1.0f / 2147483648.0f, dg = (g1 - gain) * scale / (float)n;
-                    float g = gain * scale;
+                    for (uint32_t i = 0; i < n; i++) {
+                        in.mix[i][0] = (float)in.pair[i][0] * (1.0f / 2147483648.0f);
+                        in.mix[i][1] = (float)in.pair[i][1] * (1.0f / 2147483648.0f);
+                    }
+                    if (tone) {
+                        st_process(in.mix, n);
+                    }
+                    const float dg = (g1 - gain) / (float)n;
+                    float g = gain;
                     for (uint32_t i = 0; i < n; i++) {
                         g += dg;
-                        in.mix[i][0] = (float)in.pair[i][0] * g;
-                        in.mix[i][1] = (float)in.pair[i][1] * g;
+                        in.mix[i][0] *= g;
+                        in.mix[i][1] *= g;
                     }
-                    gain = g1;
+                    if (tone) {
+                        const float lim = st_limit(in.mix, n, rc_bypassed() ? 1.0f : CONVERT_GAIN_MAX);
+                        hrtf_engine_note_output((const float (*)[2])in.mix, n, 1U << p.level, g1, lim);
+                    } else {
+                        st_keep(in.mix, n, true);
+                    }
                     gain_q = (uint32_t)(g1 * (float)GAIN_ONE);
                 }
+                gain = g1;
             } else {
                 for (uint32_t i = 0; i < n; i++) {
                     in.mix[i][0] = l[k * RC_CHUNK + i];
@@ -407,7 +429,7 @@ static void audio_task(void *arg)
         atomic_store_explicit(&s_level, playing ? drift.lvl_f : (float)level, memory_order_relaxed);
         atomic_store_explicit(&s_playing, playing, memory_order_relaxed);
         atomic_store_explicit(&s_host_clock, p.host_clock, memory_order_relaxed);
-        atomic_store_explicit(&s_exact, p.stereo && rc_bypassed() && gain_q == GAIN_ONE, memory_order_relaxed);
+        atomic_store_explicit(&s_exact, p.stereo && exact && gain_q == GAIN_ONE, memory_order_relaxed);
     }
 }
 

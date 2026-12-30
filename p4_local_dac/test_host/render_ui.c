@@ -123,6 +123,23 @@ static void tap_room(uint32_t r, const ui_model_t *m)
     touch(a.x1 + lv_area_get_width(&a) * (int32_t)(2U * r + 1U) / (2 * HRTF_ROOM_COUNT), (a.y1 + a.y2) / 2, 0, m);
 }
 
+// 調整頁的滑桿：名稱、數值、刻度與滑桿依序建立
+static lv_obj_t *tune_slider(uint32_t id)
+{
+    lv_obj_t *o = find_text(lv_screen_active(), ui_text(s_lang, id));
+    CHECK(o != NULL);
+    o = o ? lv_obj_get_child(lv_obj_get_parent(o), lv_obj_get_index(o) + 3) : NULL;
+    CHECK(o && lv_obj_check_type(o, &lv_slider_class));
+    return o;
+}
+static void tune_drag(uint32_t id, const ui_model_t *m)     // 由中央往右拖
+{
+    lv_area_t a;
+    lv_obj_get_coords(tune_slider(id), &a);
+    touch((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, lv_area_get_width(&a) / 4, m);
+}
+static bool tune_on(uint32_t id) { lv_obj_t *o = tune_slider(id); return !lv_obj_has_state(o, LV_STATE_DISABLED) && lv_obj_get_style_opa(o, 0) == LV_OPA_COVER; }
+
 static void shot(const char *dir, const char *name, const ui_model_t *m)
 {
     run(40, m);
@@ -234,7 +251,7 @@ int main(int argc, char **argv)
         lv_obj_get_coords(lv_obj_get_parent(find_text(lv_screen_active(), LV_SYMBOL_PAUSE)), &b); lv_obj_get_coords(find_part(lv_screen_active(), "DSP "), &f);
         CHECK(b.y2 < f.y1 && lv_area_get_height(&b) >= 48);
     }
-    p.bass_db = 2.5f; p.surround_db = -3; p.bypass = true; hrtf_engine_set_params(&p);
+    p.bass_db = 2.5f; p.surround_db = -3; p.bypass = false; hrtf_engine_set_params(&p);
     ui_screen_show_page(1); shot(dir, "tune", &m);
 
     // 房間：每個房間各有一組值，切換時滑桿跟著變；調整過的值各自記住，頭圍與前方高度共用
@@ -252,13 +269,44 @@ int main(int argc, char **argv)
     CHECK(p.head_cm == 60.0f && p.height_db == -2.0f && (!engine || shows("0.90 s / 100%")));
     PICK(HRTF_ROOM_OFF); shot(dir, "tune_off", &m); CHECK(count_text(lv_screen_active(), room[0]) == 1);       // 殘響欄顯示「關閉」
     PICK(HRTF_ROOM_CINEMA); CHECK(p.treble_db == 3.0f && p.ambience == 0.5f && p.lfe_db == 10.0f);
-    room_tuning_t saved[HRTF_ROOM_COUNT];
+    room_tuning_t saved[ROOM_TUNING_SETS];
     room_tuning_export(saved); CHECK(saved[HRTF_ROOM_STUDIO].bass_db == 2.5f && saved[HRTF_ROOM_STUDIO].surround_db == -3.0f);
     tap_text(ui_text(prefs.lang, T_RESET), &m); hrtf_engine_get_params(&p);         // 只重設目前的房間
     CHECK(p.room == HRTF_ROOM_CINEMA && p.treble_db == -1.5f && p.ambience == 1.0f && p.head_cm == studio.head_cm && p.height_db == 0.0f);
-    PICK(HRTF_ROOM_STUDIO); CHECK(p.bass_db == 2.5f && p.surround_db == -3.0f && p.layout == studio.layout && p.profile == studio.profile && p.bypass);
+    PICK(HRTF_ROOM_STUDIO); CHECK(p.bass_db == 2.5f && p.surround_db == -3.0f && p.layout == studio.layout && p.profile == studio.profile && !p.bypass);
     room_tuning_reset_all(); room_tuning_import(saved);
     PICK(HRTF_ROOM_CINEMA); CHECK(p.treble_db == 3.0f); PICK(HRTF_ROOM_STUDIO);     // 存檔後讀回
+    // 直通時整頁停用，數值保留；立體聲只有寬度、低音與高音有作用，且另有自己的一組值
+    {
+        static const uint32_t all[9] = { T_AMBIENCE, T_HEAD, T_HEIGHT, T_CENTER, T_SURROUND, T_LFE, T_WIDTH, T_BASS, T_TREBLE };
+        lv_obj_t *const reset = lv_obj_get_parent(find_text(lv_screen_active(), ui_text(prefs.lang, T_RESET)));
+        for (int i = 0; i < 9; i++) CHECK(tune_on(all[i]));
+        hrtf_params_t was, now;
+        p.bypass = true; hrtf_engine_set_params(&p); run(3, &m);
+        hrtf_engine_get_params(&was);
+        for (int i = 0; i < 9; i++) { CHECK(!tune_on(all[i])); tune_drag(all[i], &m); }
+        tap_room(HRTF_ROOM_HALL, &m); tap_text(ui_text(prefs.lang, T_RESET), &m); run(3, &m);
+        hrtf_engine_get_params(&now); CHECK(memcmp(&was, &now, sizeof(was)) == 0 && shows("+2.5 dB") && shows("-3.0 dB"));
+        CHECK(lv_obj_has_state(reset, LV_STATE_DISABLED) && lv_obj_has_state(find_rooms(lv_screen_active()), LV_STATE_DISABLED));
+        shot(dir, "tune_bypass", &m);
+
+        p.bypass = false; room_tuning_set_layout(&p, HRTF_LAYOUT_STEREO); hrtf_engine_set_params(&p); run(3, &m);
+        hrtf_engine_get_params(&was); CHECK(was.bass_db == 0.0f && was.width == 1.0f && was.surround_db == -3.0f && !shows("+2.5 dB"));
+        for (int i = 0; i < 9; i++) CHECK(tune_on(all[i]) == (i >= 6));
+        for (int i = 0; i < 6; i++) tune_drag(all[i], &m);
+        tap_room(HRTF_ROOM_HALL, &m); hrtf_engine_get_params(&now); CHECK(memcmp(&was, &now, sizeof(was)) == 0);
+        tune_drag(T_BASS, &m); tune_drag(T_WIDTH, &m); hrtf_engine_get_params(&now); CHECK(now.bass_db > 1.0f && now.width > 1.1f && now.treble_db == 0.0f && now.surround_db == -3.0f);
+        shot(dir, "tune_stereo", &m);
+        room_tuning_set_layout(&now, HRTF_LAYOUT_714); hrtf_engine_set_params(&now); run(3, &m); hrtf_engine_get_params(&p);
+        CHECK(p.bass_db == 2.5f && p.width == 1.0f && shows("+2.5 dB"));
+        for (int i = 0; i < 9; i++) CHECK(tune_on(all[i]));
+        room_tuning_set_layout(&p, HRTF_LAYOUT_STEREO); hrtf_engine_set_params(&p); run(3, &m); hrtf_engine_get_params(&p); CHECK(p.bass_db == now.bass_db || p.bass_db > 1.0f);
+        tap_text(ui_text(prefs.lang, T_RESET), &m); hrtf_engine_get_params(&p); CHECK(p.bass_db == 0.0f && p.width == 1.0f && p.surround_db == -3.0f);
+        room_tuning_set_layout(&p, HRTF_LAYOUT_714); p.room = HRTF_ROOM_OFF; hrtf_engine_set_params(&p); run(3, &m);
+        CHECK(!tune_on(T_AMBIENCE) && tune_on(T_HEAD));         // 沒有房間：只有殘響停用
+        p.bypass = true; hrtf_engine_set_params(&p); run(3, &m); p.bypass = false; hrtf_engine_set_params(&p); run(3, &m); CHECK(!tune_on(T_AMBIENCE) && tune_on(T_HEAD));
+        p.room = HRTF_ROOM_STUDIO; p.bypass = true; hrtf_engine_set_params(&p); run(3, &m);
+    }
     ui_screen_show_page(2); shot(dir, "settings", &m);
     // 亮度：拖到兩端不超出範圍，換語言後保留
     {
@@ -297,10 +345,32 @@ int main(int argc, char **argv)
         r.rate_setting = 1; run(2, &r); CHECK(shows("44.1 kHz") && s_calls == calls + 1);
         r.rate_setting = 0; run(2, &r); CHECK(shows(ui_text(prefs.lang, T_AUTO)) && !shows("44.1 kHz"));
     }
-    // 設定頁的四個泡泡；開啟後點泡泡以外的地方關閉
-    static const char *const prefs_shot[4] = { "pick_language", "pick_color", "pick_rotation", "pick_rate" };
-    const uint32_t titles[4] = { T_LANGUAGE, T_COLOR, T_ROTATION, T_OUT_RATE };
-    for (int i = 0; i < 4; i++) {
+    // 數位增益：三個選項、預設原始；標題後的備註不可碰到右側的圓點；直通時停用
+    {
+        const char *const title = ui_text(prefs.lang, T_BOOST), *const orig = ui_text(prefs.lang, T_ORIGINAL);
+        lv_obj_t *const tl = find_text(lv_screen_active(), title), *const b = lv_obj_get_parent(tl);
+        lv_point_t sz;
+        lv_text_get_size(&sz, title, lv_obj_get_style_text_font(tl, 0), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        CHECK(78 + sz.x + 10 < lv_obj_get_width(b) - 16 - 40);
+        if (78 + sz.x + 10 >= lv_obj_get_width(b) - 16 - 40) printf("  備註太長：%d px\n", (int)sz.x);
+        lv_area_t a, page;
+        lv_obj_get_coords(b, &a); lv_obj_get_coords(lv_obj_get_parent(b), &page);
+        CHECK(shows(orig) && !lv_obj_has_state(b, LV_STATE_DISABLED) && a.y2 <= page.y2);
+        shot(dir, "settings_main", &m);
+        tap_text(title, &m); CHECK(bubble_open()); shot(dir, "pick_boost", &m);
+        const int calls = s_calls;
+        tap_text("+3 dB", &m); CHECK(s_calls == calls + 1 && s_got.boost == 1 && s_got.out_rate == 0 && s_got.lang == prefs.lang && !bubble_open());
+        ui_model_t g = m; g.boost_setting = 2; run(2, &g); CHECK(shows("+6 dB") && !shows("+3 dB"));
+        shot(dir, "settings_boost", &g);
+        p.bypass = true; hrtf_engine_set_params(&p); run(2, &g); CHECK(lv_obj_has_state(b, LV_STATE_DISABLED) && shows("+6 dB"));
+        tap_text(title, &g); CHECK(!bubble_open()); swipe_text(title, -60, &g); run(20, &g); CHECK(s_calls == calls + 1);
+        p.bypass = false; hrtf_engine_set_params(&p); run(2, &m); CHECK(!lv_obj_has_state(b, LV_STATE_DISABLED) && shows(orig));
+        swipe_text(title, -60, &m); run(20, &m); CHECK(s_got.boost == 1); run(2, &m);
+    }
+    // 設定頁的五個泡泡；開啟後點泡泡以外的地方關閉
+    static const char *const prefs_shot[5] = { "pick_language", "pick_color", "pick_rotation", "pick_rate", "pick_boost" };
+    const uint32_t titles[5] = { T_LANGUAGE, T_COLOR, T_ROTATION, T_OUT_RATE, T_BOOST };
+    for (int i = 0; i < 5; i++) {
         tap_text(ui_text(prefs.lang, titles[i]), &m); shot(dir, prefs_shot[i], &m); CHECK(bubble_open());
         touch(2, 2, 2, &m); CHECK(!bubble_open());
     }

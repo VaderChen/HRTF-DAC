@@ -105,6 +105,7 @@ static float    s_tp[2][TP_TAPS - 1U + B];
 
 // ---- 電平表 ----
 static _Atomic float s_pk_in[AUDIO_IN_CHANNELS], s_pk_hold[AUDIO_IN_CHANNELS], s_pk_out[AUDIO_OUT_CHANNELS], s_lim_min;
+static _Atomic float s_boost = 1.0f;    // 數位增益 (倍數)
 
 // ---- 視覺化用的輸出記錄 ----
 #define SCOPE_FRAMES    8192U           // 2 的冪次；讀取上限為一半，讀取期間寫入端不會追上
@@ -127,15 +128,18 @@ void hrtf_params_default(hrtf_params_t *p)
     };
 }
 
+// 逐步加減 0.05 的捨入誤差會讓 100% 變成 0.99999994，不算預設值而無法略過處理
+static float snap_one(float v) { return fabsf(v - 1.0f) < 1.0e-3f ? 1.0f : v; }
+
 void hrtf_params_clamp(hrtf_params_t *p)
 {
     if (p->layout >= HRTF_LAYOUT_COUNT)   p->layout = HRTF_LAYOUT_51;
     if (p->profile >= HRTF_PROFILE_COUNT) p->profile = HRTF_PROFILE_NATURAL;
     if (p->room >= HRTF_ROOM_COUNT)       p->room = HRTF_ROOM_STUDIO;
-    p->ambience    = clampf(p->ambience, 0.0f, 1.5f);
+    p->ambience    = snap_one(clampf(p->ambience, 0.0f, 1.5f));
     p->head_cm     = clampf(p->head_cm, 52.0f, 63.0f);
     p->height_db   = clampf(p->height_db, -6.0f, 6.0f);
-    p->width       = clampf(p->width, 0.5f, 1.5f);
+    p->width       = snap_one(clampf(p->width, 0.5f, 1.5f));
     p->center_db   = clampf(p->center_db, -12.0f, 6.0f);
     p->surround_db = clampf(p->surround_db, -12.0f, 6.0f);
     p->lfe_db      = clampf(p->lfe_db, -12.0f, 10.0f);
@@ -159,6 +163,9 @@ void hrtf_engine_get_params(hrtf_params_t *p)
     *p = s_params;
     DSP_UNLOCK(&s_lock);
 }
+
+void hrtf_engine_set_boost(float db) { atomic_store(&s_boost, db2lin(clampf(db, 0.0f, 6.0f))); }
+float hrtf_engine_get_boost(void)    { return 20.0f * log10f(atomic_load(&s_boost)); }
 
 void hrtf_engine_set_host_volume(float db, bool mute)
 {
@@ -810,6 +817,44 @@ DSP_HOT void hrtf_engine_note_stereo(const int32_t (*x)[2], uint32_t n, uint32_t
     }
 }
 
+DSP_HOT void hrtf_engine_note_input(const int32_t (*x)[2], uint32_t n)
+{
+    float pk[2] = {0};
+    for (uint32_t i = 0; i < n; i++) {
+        pk[0] = fmaxf(pk[0], fabsf((float)x[i][0]));
+        pk[1] = fmaxf(pk[1], fabsf((float)x[i][1]));
+    }
+    note_peak(0, pk[0] * (1.0f / 2147483648.0f));
+    note_peak(1, pk[1] * (1.0f / 2147483648.0f));
+}
+
+DSP_HOT void hrtf_engine_note_output(const float (*x)[2], uint32_t n, uint32_t decim, float gain, float limit)
+{
+    const float full = gain * atomic_load_explicit(&s_boost, memory_order_relaxed);
+    const float avg = (full > 1.0e-3f) ? 1.0f / (full * (float)decim) : 0.0f;       // 圖形不隨音量與數位增益改變
+    uint32_t pos = atomic_load_explicit(&s_scope_pos, memory_order_relaxed);
+    float pk[2] = {0};
+    for (uint32_t i = 0; i < n; i += decim) {
+        float a = 0.0f, b = 0.0f;
+        for (uint32_t k = 0; k < decim; k++) {
+            const float l = x[i + k][0], r = x[i + k][1];
+            pk[0] = fmaxf(pk[0], fabsf(l));
+            pk[1] = fmaxf(pk[1], fabsf(r));
+            a += l;
+            b += r;
+        }
+        if (s_scope) {
+            float *const d = s_scope[pos++ & (SCOPE_FRAMES - 1U)];
+            d[0] = a * avg;
+            d[1] = b * avg;
+        }
+    }
+    atomic_store_explicit(&s_scope_pos, pos, memory_order_release);
+    raise_to(&s_pk_out[0], pk[0]);
+    raise_to(&s_pk_out[1], pk[1]);
+    if (limit < atomic_load_explicit(&s_lim_min, memory_order_relaxed)) atomic_store_explicit(&s_lim_min, limit, memory_order_relaxed);
+}
+
 DSP_HOT void hrtf_engine_process(const int32_t in[][AUDIO_IN_CHANNELS], float *out_l, float *out_r)
 {
     hrtf_params_t p;
@@ -938,7 +983,8 @@ DSP_HOT void hrtf_engine_process(const int32_t in[][AUDIO_IN_CHANNELS], float *o
         s_treb_db = p.treble_db;
         s_treb_c = design_shelf(6000.0f, (float)s_dsp_fs, s_treb_db, true);
     }
-    const float g0 = s_g_out, gt = HEADROOM * volume, dg = (gt - s_g_out) / (float)B;
+    const float boost = p.bypass ? 1.0f : atomic_load_explicit(&s_boost, memory_order_relaxed);
+    const float g0 = s_g_out, gt = HEADROOM * volume * boost, dg = (gt - s_g_out) / (float)B;
     float g = s_g_out;
     for (uint32_t n = 0; n < B; n++) {
         g += dg;
@@ -958,7 +1004,7 @@ DSP_HOT void hrtf_engine_process(const int32_t in[][AUDIO_IN_CHANNELS], float *o
     }
 
     limiter(out_l, out_r, true);
-    write_scope(out_l, out_r, volume);
+    write_scope(out_l, out_r, volume * boost);
 }
 
 void hrtf_engine_read_scope(float (*dst)[2], uint32_t n)

@@ -68,7 +68,7 @@ typedef struct {
     int16_t tune_cols, tune_row, tune_top;          // 滑桿的欄數、列距與第一列的位置
     box_t   pref;               // 設定：第一個按鈕
     int16_t pref_dx, pref_dy;   // 下一個按鈕的位移
-    box_t   bright, rate;       // 設定：亮度、輸出取樣率
+    box_t   bright, rate, boost;        // 設定：亮度、輸出取樣率、數位增益
 } page_layout_t;
 
 static const page_layout_t s_layouts[2] = {
@@ -79,7 +79,7 @@ static const page_layout_t s_layouts[2] = {
         .volume = { 16, 462, 448, 54 }, .media = { 16, 556, 448, 56 }, .foot = { 16, 628, 448, 44 },
         .room = { 16, 22, 448, 54 }, .tune = { 16, 86, 448, 530 }, .reset = { 16, 626, 448, 46 },
         .tune_cols = 1, .tune_row = 57, .tune_top = 14,
-        .pref = { 16, 0, 448, 84 }, .pref_dx = 0, .pref_dy = 100, .bright = { 16, 300, 448, 84 }, .rate = { 16, 400, 448, 84 },
+        .pref = { 16, 0, 448, 84 }, .pref_dx = 0, .pref_dy = 100, .bright = { 16, 300, 448, 84 }, .rate = { 16, 400, 448, 84 }, .boost = { 16, 500, 448, 84 },
     },
     {   // 橫式 800x480：導覽列移到標題列，左右兩欄
         .w = 800, .h = 480, .title_y = 17,
@@ -88,7 +88,7 @@ static const page_layout_t s_layouts[2] = {
         .volume = { 480, 204, 304, 54 }, .media = { 480, 294, 304, 50 }, .foot = { 480, 358, 304, 44 },
         .room = { 16, 22, 520, 54 }, .reset = { 552, 22, 232, 54 }, .tune = { 16, 92, 768, 308 },
         .tune_cols = 2, .tune_row = 58, .tune_top = 14,
-        .pref = { 16, 0, 245, 84 }, .pref_dx = 261, .pref_dy = 0, .bright = { 16, 100, 768, 84 }, .rate = { 16, 200, 768, 84 },
+        .pref = { 16, 0, 245, 84 }, .pref_dx = 261, .pref_dy = 0, .bright = { 16, 100, 768, 84 }, .rate = { 16, 200, 768, 84 }, .boost = { 16, 300, 768, 84 },
     },
 };
 static const page_layout_t *s_pl = &s_layouts[0];
@@ -103,26 +103,27 @@ typedef struct {
     float       scale;
     int32_t     min, max;
     enum { F_PCT, F_CM, F_DB, F_ROOM } fmt;     // F_ROOM：殘響時間與百分比
+    bool        stereo;             // 立體聲模式也能調整
 } tune_t;
 
 static const tune_t s_tune[] = {
-    { T_AMBIENCE, offsetof(hrtf_params_t, ambience),    0.05f,   0,  30, F_ROOM },
-    { T_HEAD,     offsetof(hrtf_params_t, head_cm),     0.50f, 104, 126, F_CM  },
-    { T_HEIGHT,   offsetof(hrtf_params_t, height_db),   0.50f, -12,  12, F_DB  },
-    { T_WIDTH,    offsetof(hrtf_params_t, width),       0.05f,  10,  30, F_PCT },
-    { T_CENTER,   offsetof(hrtf_params_t, center_db),   0.50f, -24,  12, F_DB  },
-    { T_SURROUND, offsetof(hrtf_params_t, surround_db), 0.50f, -24,  12, F_DB  },
-    { T_LFE,      offsetof(hrtf_params_t, lfe_db),      0.50f, -24,  20, F_DB  },
-    { T_BASS,     offsetof(hrtf_params_t, bass_db),     0.50f, -12,  12, F_DB  },
-    { T_TREBLE,   offsetof(hrtf_params_t, treble_db),   0.50f, -12,  12, F_DB  },
+    { T_AMBIENCE, offsetof(hrtf_params_t, ambience),    0.05f,   0,  30, F_ROOM, false },
+    { T_HEAD,     offsetof(hrtf_params_t, head_cm),     0.50f, 104, 126, F_CM, false },
+    { T_HEIGHT,   offsetof(hrtf_params_t, height_db),   0.50f, -12,  12, F_DB, false },
+    { T_WIDTH,    offsetof(hrtf_params_t, width),       0.05f,  10,  30, F_PCT, true },
+    { T_CENTER,   offsetof(hrtf_params_t, center_db),   0.50f, -24,  12, F_DB, false },
+    { T_SURROUND, offsetof(hrtf_params_t, surround_db), 0.50f, -24,  12, F_DB, false },
+    { T_LFE,      offsetof(hrtf_params_t, lfe_db),      0.50f, -24,  20, F_DB, false },
+    { T_BASS,     offsetof(hrtf_params_t, bass_db),     0.50f, -12,  12, F_DB, true },
+    { T_TREBLE,   offsetof(hrtf_params_t, treble_db),   0.50f, -12,  12, F_DB, true },
 };
 #define TUNES (sizeof(s_tune) / sizeof(s_tune[0]))
 
 enum { PAGE_MAIN = 0, PAGE_TUNE, PAGE_SETTINGS, PAGES };
-static lv_obj_t *s_scr, *s_page[PAGES], *s_nav, *s_status, *s_led, *s_mode, *s_profile, *s_room, *s_vol, *s_vol_lbl, *s_foot, *s_bright_lbl, *s_rate, *s_media[MEDIA_KEYS], *s_media_icon;
+static lv_obj_t *s_scr, *s_page[PAGES], *s_nav, *s_status, *s_led, *s_mode, *s_profile, *s_room, *s_vol, *s_vol_lbl, *s_foot, *s_bright_lbl, *s_rate, *s_boost, *s_media[MEDIA_KEYS], *s_media_icon;
 static lv_obj_t *s_bar[METERS], *s_bar_lbl[METERS], *s_in_title, *s_top_title;
 static lv_obj_t *s_meters, *s_dot[VIS_COUNT];
-static lv_obj_t *s_tune_sl[TUNES], *s_tune_lbl[TUNES], *s_tune_tick[TUNES];
+static lv_obj_t *s_tune_sl[TUNES], *s_tune_lbl[TUNES], *s_tune_tick[TUNES], *s_tune_name[TUNES], *s_room_title, *s_reset;
 static float     s_meter_db[METERS];
 static uint8_t   s_meter_hot[METERS];
 static int16_t   s_meter_top[METERS];   // 電平頂端在凹槽內的 y
@@ -295,12 +296,12 @@ static void pick_mode(uint32_t mode)
     hrtf_engine_get_params(&p);
     p.bypass = (mode == MODE_BYPASS);
     if (mode == MODE_AIRPLAY) {
-        p.layout = HRTF_LAYOUT_AIRPLAY;
+        room_tuning_set_layout(&p, HRTF_LAYOUT_AIRPLAY);
         ui_wifi_card_show();            // 已經在 AirPlay 時再選一次，可重新顯示 Wi-Fi 狀態
     } else if (mode == MODE_STEREO) {
-        p.layout = HRTF_LAYOUT_STEREO;
+        room_tuning_set_layout(&p, HRTF_LAYOUT_STEREO);
     } else if (!p.bypass) {             // BYPASS 沿用目前的來源與聲道格式，A/B 比較時不必重新連線
-        p.layout = (uint8_t)mode;
+        room_tuning_set_layout(&p, mode);
     }
     hrtf_engine_set_params(&p);
 }
@@ -436,9 +437,18 @@ static const char *rate_name(uint32_t i)
     static const char *const khz[RATES] = { NULL, "44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz", "352.8 kHz", "384 kHz" };
     return i ? khz[i] : TR(T_AUTO);
 }
+static const char *boost_name(uint32_t i)    { return i == 0 ? TR(T_ORIGINAL) : i == 1 ? "+3 dB" : "+6 dB"; }
 static const char *profile_name(uint32_t i)  { return TR(T_PROFILE_0 + i); }
 static const char *language_name(uint32_t i) { return ui_text(i, T_LANG_NAME); }        // 以各自的文字顯示
 static const char *theme_name(uint32_t i)    { return TR(T_THEME_0 + i); }
+static void pick_boost(uint32_t i)
+{
+    s_prefs.boost = (uint8_t)i;
+    if (s_prefs_changed) {
+        s_prefs_changed(&s_prefs);
+    }
+}
+
 static void pick_rate(uint32_t i)
 {
     s_prefs.out_rate = (uint8_t)i;
@@ -560,12 +570,22 @@ static void rate_icon(lv_layer_t *layer, const lv_area_t *a, uint32_t i, lv_colo
     }
 }
 
+static void boost_icon(lv_layer_t *layer, const lv_area_t *a, uint32_t i, lv_color_t color)         // 由低到高的三條，選到幾級就填滿幾條
+{
+    const int32_t size = lv_area_get_width(a), w = size / 4, gap = (size - 3 * w) / 2;
+    for (int32_t k = 0; k < 3; k++) {
+        const int32_t h = size * (k + 2) / 5 + size / 5;
+        draw_box(layer, a->x1 + k * (w + gap), a->y1 + size - h, w, h, 3, color, (uint32_t)k <= i ? 0 : 2);
+    }
+}
+
 static const ui_picker_t s_pick_mode     = { mode_name, mode_icon, pick_mode, MODES, 3, PICK_ICON_TOP };
 static const ui_picker_t s_pick_profile  = { profile_name, profile_icon, pick_profile, HRTF_PROFILE_COUNT, 2, PICK_TEXT };
 static const ui_picker_t s_pick_language = { language_name, language_icon, pick_language, LANG_COUNT, 2, PICK_TEXT };
 static const ui_picker_t s_pick_theme    = { theme_name, theme_icon, pick_theme, THEMES, 2, PICK_ICON_LEFT };
 static const ui_picker_t s_pick_rotation = { rotation_name, rotation_icon, pick_rotation, UI_ROTATIONS, 2, PICK_ICON_LEFT };
 static const ui_picker_t s_pick_rate     = { rate_name, rate_icon, pick_rate, RATES, 3, PICK_CENTER };
+static const ui_picker_t s_pick_boost    = { boost_name, boost_icon, pick_boost, UI_BOOSTS, 3, PICK_CENTER };
 
 // ---- 首頁卡片的視覺化：左右滑動切換，點一下也會換到下一種 ----
 static void show_vis(uint32_t mode)
@@ -863,14 +883,16 @@ static void build_tune(lv_obj_t *pg)
     room_map[HRTF_ROOM_COUNT] = "";
     const box_t *const tb = &s_pl->tune, *const rb = &s_pl->reset;
     const int32_t cols = s_pl->tune_cols, rows = ((int32_t)TUNES + cols - 1) / cols, cw = tb->w / cols;
-    lv_obj_set_pos(label(pg, TR(T_ROOM), &s_f14, C_MUTED), s_pl->room.x + 4, s_pl->room.y - 22);
+    s_room_title = label(pg, TR(T_ROOM), &s_f14, C_MUTED);
+    lv_obj_set_pos(s_room_title, s_pl->room.x + 4, s_pl->room.y - 22);
     s_room = segmented(pg, &s_pl->room, room_map, &s_f16, on_room);
     lv_obj_t *card = panel(pg, tb->x, tb->y, tb->w, tb->h, C_CARD, 16);
     ui_decor(card, DECOR_PANEL, 18);
     lv_obj_add_event_cb(card, on_draw_tune, LV_EVENT_DRAW_MAIN_END, NULL);
     for (size_t i = 0; i < TUNES; i++) {
         const int32_t x = (int32_t)i / rows * cw, y = s_pl->tune_top + (int32_t)i % rows * s_pl->tune_row;
-        lv_obj_set_pos(label(card, TR(s_tune[i].name), &s_f16, C_TEXT), x + 18, y);
+        s_tune_name[i] = label(card, TR(s_tune[i].name), &s_f16, C_TEXT);
+        lv_obj_set_pos(s_tune_name[i], x + 18, y);
         s_tune_lbl[i] = label(card, "", &s_f16, C_ACCENT);
         lv_obj_align(s_tune_lbl[i], LV_ALIGN_TOP_RIGHT, x + cw - tb->w - 18, y);
         s_tune_tick[i] = ticks(card, x + 30, y + 46, cw - 60, 0);         // 預設值的位置依房間而定，由 mark_defaults() 填入
@@ -879,10 +901,12 @@ static void build_tune(lv_obj_t *pg)
             lv_bar_set_mode(s_tune_sl[i], LV_BAR_MODE_SYMMETRICAL);
         }
     }
-    lv_obj_t *btn = lv_button_create(pg);
+    lv_obj_t *btn = s_reset = lv_button_create(pg);
     lv_obj_set_pos(btn, rb->x, rb->y);
     lv_obj_set_size(btn, rb->w, rb->h);
     ui_decor(btn, DECOR_RAISED, 14);
+    lv_obj_set_style_color_filter_opa(btn, LV_OPA_TRANSP, LV_STATE_DISABLED);      // 停用時只變暗，不要預設主題的灰色
+    lv_obj_set_style_recolor_opa(btn, LV_OPA_TRANSP, LV_STATE_DISABLED);
     lv_obj_add_event_cb(btn, on_reset, LV_EVENT_CLICKED, NULL);
     lv_obj_center(label(btn, TR(T_RESET), &s_f16, C_TEXT));
 }
@@ -939,6 +963,7 @@ static void build_settings(lv_obj_t *pg)
     ui_picker_create(pg, &rotation, TR(T_ROTATION), &s_pick_rotation, s_prefs.rot, PICK_BELOW);
     build_brightness(pg);
     s_rate = ui_picker_create(pg, &s_pl->rate, TR(T_OUT_RATE), &s_pick_rate, s_prefs.out_rate, PICK_ABOVE);
+    s_boost = ui_picker_create(pg, &s_pl->boost, TR(T_BOOST), &s_pick_boost, s_prefs.boost, PICK_ABOVE);
 }
 
 static void build(void)
@@ -996,6 +1021,7 @@ void ui_screen_create(lv_obj_t *scr, const ui_prefs_t *prefs)
     if (s_prefs.vis >= VIS_COUNT)   s_prefs.vis = VIS_METERS;
     if (s_prefs.rot >= UI_ROTATIONS) s_prefs.rot = 0;
     if (s_prefs.out_rate >= RATES)   s_prefs.out_rate = 0;
+    if (s_prefs.boost >= UI_BOOSTS)  s_prefs.boost = 0;
     s_prefs.bright = (uint8_t)LV_CLAMP(UI_BRIGHT_MIN, s_prefs.bright, 100U);
     s_scr = scr;
     build();
@@ -1017,6 +1043,27 @@ static void mark_defaults(const hrtf_params_t *p)       // 各滑桿在目前房
     }
 }
 
+static void set_enabled(lv_obj_t *o, bool on)        // 停用的物件不會收到觸控事件
+{
+    lv_obj_set_state(o, LV_STATE_DISABLED, !on);
+    lv_obj_set_style_opa(o, on ? LV_OPA_COVER : LV_OPA_40, 0);
+}
+
+// 直通不做任何處理；立體聲模式沒有 HRTF 與房間，只有寬度、低音與高音有作用
+static void enable_tuning(const hrtf_params_t *p)
+{
+    const bool stereo = p->layout == HRTF_LAYOUT_STEREO;
+    set_enabled(s_room, !p->bypass && !stereo);
+    lv_obj_set_style_opa(s_room_title, !p->bypass && !stereo ? LV_OPA_COVER : LV_OPA_40, 0);
+    set_enabled(s_reset, !p->bypass);
+    for (size_t i = 0; i < TUNES; i++) {
+        const bool used = !p->bypass && (!stereo || s_tune[i].stereo);
+        lv_obj_set_style_opa(s_tune_name[i], used ? LV_OPA_COVER : LV_OPA_40, 0);
+        lv_obj_set_style_opa(s_tune_lbl[i], used ? LV_OPA_COVER : LV_OPA_40, 0);
+        set_enabled(s_tune_sl[i], used && !(s_tune[i].fmt == F_ROOM && p->room == HRTF_ROOM_OFF));      // 沒有房間時調整殘響沒有作用
+    }
+}
+
 static void sync_params(void)
 {
     hrtf_params_t p;
@@ -1028,7 +1075,8 @@ static void sync_params(void)
         ui_picker_select(s_mode, p.bypass ? (uint32_t)MODE_BYPASS : p.layout == HRTF_LAYOUT_AIRPLAY ? (uint32_t)MODE_AIRPLAY :
                                  p.layout == HRTF_LAYOUT_STEREO ? (uint32_t)MODE_STEREO : p.layout);
         ui_picker_enable(s_profile, !p.bypass && p.layout != HRTF_LAYOUT_STEREO);       // 直通與立體聲不使用演算法
-        ui_picker_enable(s_rate, !p.bypass);                                            // 直通一律照來源的取樣率輸出
+        ui_picker_enable(s_rate, !p.bypass);                                            // 直通一律照來源的取樣率輸出，也不加數位增益
+        ui_picker_enable(s_boost, !p.bypass);
     }
     if (first || p.bypass != s_shown.bypass) {              // BYPASS 時輸入電平停止，標籤變暗
         lv_obj_set_style_text_opa(s_in_title, p.bypass ? LV_OPA_40 : LV_OPA_COVER, 0);
@@ -1042,8 +1090,9 @@ static void sync_params(void)
     const bool room = first || p.room != s_shown.room;
     if (room) {
         lv_buttonmatrix_set_button_ctrl(s_room, p.room, LV_BUTTONMATRIX_CTRL_CHECKED);
-        mark_defaults(&p);
     }
+    if (room || p.layout != s_shown.layout) mark_defaults(&p);
+    if (room || p.layout != s_shown.layout || p.bypass != s_shown.bypass) enable_tuning(&p);
     for (size_t i = 0; i < TUNES; i++) {
         const float v = *field(&p, &s_tune[i]);
         if (!first && v == *field(&s_shown, &s_tune[i]) && !(s_tune[i].fmt == F_ROOM && (room || p.profile != s_shown.profile))) {
@@ -1055,12 +1104,10 @@ static void sync_params(void)
             case F_PCT: lv_snprintf(t, sizeof(t), "%d%%", (int)lroundf(v * 100.0f)); break;
             case F_ROOM: {
                 const int pct = (int)lroundf(v * 100.0f), rt = (int)lroundf(hrtf_room_rt60(p.profile, p.room) * 100.0f);
-                const bool on = p.room != HRTF_ROOM_OFF;            // 沒有房間時調整殘響沒有作用
+                const bool on = p.room != HRTF_ROOM_OFF;
                 if (!on)                lv_snprintf(t, sizeof(t), "%s", TR(T_ROOM_0));
                 else if (rt && pct)     lv_snprintf(t, sizeof(t), "%d.%02d s / %d%%", rt / 100, rt % 100, pct);
                 else                    lv_snprintf(t, sizeof(t), "%d%%", pct);
-                lv_obj_set_state(s_tune_sl[i], LV_STATE_DISABLED, !on);
-                lv_obj_set_style_opa(s_tune_sl[i], on ? LV_OPA_COVER : LV_OPA_40, 0);
                 break;
             }
             case F_CM:  lv_snprintf(t, sizeof(t), "%d.%d cm", x10 / 10, x10 % 10); break;
@@ -1132,6 +1179,10 @@ void ui_screen_update(const ui_model_t *m)
     if (m->rate_setting != s_prefs.out_rate && m->rate_setting < RATES) {
         s_prefs.out_rate = m->rate_setting;
         ui_picker_select(s_rate, s_prefs.out_rate);
+    }
+    if (m->boost_setting != s_prefs.boost && m->boost_setting < UI_BOOSTS) {
+        s_prefs.boost = m->boost_setting;
+        ui_picker_select(s_boost, s_prefs.boost);
     }
     sync_params();
     sync_volume(m->host_mute ? -60.0f : m->volume_db);

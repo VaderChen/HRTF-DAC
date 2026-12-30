@@ -1,5 +1,5 @@
 // P4 版 DSP 主機端測試。於 p4_local_dac 目錄執行：
-//   cc -O2 -std=gnu11 -Imain test_host/test_p4_dsp.c main/{fft_conv,late_reverb,resampler,rate_conv,brir_data,hrtf_engine,center_eq,vis_dsp}.c -lm -o /tmp/test_p4 && /tmp/test_p4 main/brir_data.bin
+//   cc -O2 -std=gnu11 -Imain test_host/test_p4_dsp.c main/{fft_conv,late_reverb,resampler,rate_conv,brir_data,hrtf_engine,center_eq,vis_dsp,stereo_tone,room_tuning}.c -lm -o /tmp/test_p4 && /tmp/test_p4 main/brir_data.bin
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +14,8 @@
 #include "rate_conv.h"
 #include "resampler.h"
 #include "ring_buffer.h"
+#include "room_tuning.h"
+#include "stereo_tone.h"
 #include "vis_dsp.h"
 
 #define B DSP_BLOCK_FRAMES
@@ -294,9 +296,110 @@ static void test_center(void)
     CHECK(fabs(center_gain(&off, 2500, 0, NULL)) < 1e-3, "增益為 0 dB 時不變");
 }
 
+static void st_settle(float w, float b, float t, float g) { for (int i = 0; i < 3000; i++) st_update(w, b, t, g); }
+
+// 送入正弦波，回傳左聲道增益 (dB)；r 為右聲道相對左聲道的音量，snr 為輸出的失真與雜訊比
+static double st_gain(uint32_t fs, double hz, float r, double *snr)
+{
+    enum { N = 64 };
+    const int skip = (int)(fs / N), blocks = (int)(fs / 4 / N);
+    static float keep[384000 / 4]; float x[N][2]; double e = 0; int k = 0;
+    const double w = 2 * M_PI * hz / fs;
+    for (int b = 0, i = 0; b < skip + blocks; b++) {
+        for (int n = 0; n < N; n++, i++) { x[n][0] = (float)(0.25 * sin(w * i)); x[n][1] = r * x[n][0]; }
+        st_process(x, N);
+        for (int n = 0; b >= skip && n < N; n++) { keep[k++] = x[n][0]; e += x[n][0] * (double)x[n][0]; }
+    }
+    if (snr) *snr = sine_snr(keep, k, w);
+    return 10 * log10(e / k / (0.25 * 0.25 / 2) + 1e-30);
+}
+
+static void test_stereo(void)
+{
+    printf("5. 立體聲模式的寬度與音調\n");
+    static const uint32_t rate[] = { 44100, 48000, 96000, 192000, 384000 };
+    st_reset(48000); CHECK(!st_update(1, 0, 0, 0), "預設值：不處理");
+    for (unsigned i = 0; i < 5; i++) {
+        const uint32_t fs = rate[i]; double s0, s1, s2;
+        st_reset(fs); st_settle(1, 6, -6, 0);
+        const double lo = st_gain(fs, 25, 1, &s0), mid = st_gain(fs, 900, 1, &s1), hi = st_gain(fs, 19000, 1, &s2);
+        const double a = st_gain(fs, 110, 1, NULL), b = st_gain(fs, 6000, 1, NULL);
+        CHECK(fabs(lo - 6) < 0.1 && fabs(mid) < 0.15 && fabs(hi + 6) < 0.25 && fabs(a - 3) < 0.1 && fabs(b + 3) < 0.1, "%6u Hz 低音 +6 / 高音 -6：25 Hz %+.2f、110 Hz %+.2f、900 Hz %+.2f、6 kHz %+.2f、19 kHz %+.2f dB", fs, lo, a, mid, b, hi);
+        CHECK(s0 > 110 && s1 > 118 && s2 > 118, "         運算雜訊：25 Hz %.0f、900 Hz %.0f、19 kHz %.0f dB", s0, s1, s2);
+        st_reset(fs); st_settle(1.5f, 0, 0, 0);
+        const double m = st_gain(fs, 2000, 1, NULL), d = st_gain(fs, 2000, -1, NULL), l = st_gain(fs, 15, -1, NULL);
+        CHECK(fabs(d - m - 20 * log10(1.5)) < 0.1 && fabs(l) < 0.15, "         寬度 150%%：左右差異相對中間 %+.2f dB，15 Hz 不變 (%+.2f dB)", d - m, l);
+    }
+    st_reset(192000); st_settle(1, 0, 0, 3); const double g3 = st_gain(192000, 1000, 1, NULL); st_settle(1, 0, 0, 6); const double g6 = st_gain(192000, 1000, 1, NULL);
+    CHECK(fabs(g3 - 3) < 0.01 && fabs(g6 - 6) < 0.01, "數位增益 +3 / +6 dB：%+.2f / %+.2f dB", g3, g6);
+
+    // 播放中由直通切換到各種設定再切回：不產生跳動，回到預設值後停止處理，輸出等於輸入
+    enum { N = 256 };
+    static float x[N][2], in[N][2]; static int32_t pcm[N][2];
+    float last = 0, jump = 0, diff = 0; int off = -1;
+    st_reset(384000);
+    for (int b = 0, i = 0; b < 4000; b++) {
+        const int part = b / 1000; const bool up = b % 1000 >= 100 && b % 1000 < 600;
+        const bool run = up ? st_update(part == 0 ? 1.5f : 1, part == 0 ? 6 : 0, part == 0 ? 6 : 0, part == 1 ? 6 : part == 2 ? 3 : 0) : st_update(1, 0, 0, 0);
+        for (int n = 0; n < N; n++, i++) { in[n][0] = in[n][1] = x[n][0] = x[n][1] = (float)(0.45 * sin(2 * M_PI * 50 * i / 384000.0)); }
+        if (run) { st_process(x, N); st_limit(x, N, 1.0f); }
+        else { for (int n = 0; n < N; n++) pcm[n][0] = pcm[n][1] = to_i32(x[n][0]); if (part & 1) st_keep(pcm, N, false); else st_keep(x, N, true); if (b > 600 && off < 0) off = b; }
+        for (int n = 0; n < N; n++) { jump = fmaxf(jump, fabsf(x[n][0] - last)); last = x[n][0]; if (!run) diff = fmaxf(diff, fabsf(x[n][0] - in[n][0])); }
+    }
+    const double own = 0.45 * 2 * 2 * M_PI * 50 / 384000;
+    CHECK(jump < own * 1.6 && off > 600 && diff == 0, "切換途中相鄰樣本最大差 %.5f (最大音量的正弦本身 %.5f)，%.2f 秒後回到直通", jump, own, (off - 600) * N / 384000.0);
+
+    // 已壓到滿刻度的音樂 (削平的低頻加高頻)：任何設定都不超過上限；沒有超過時不改變音量
+    static const float set[][4] = { {1.5f,6,6,6}, {0.5f,6,6,3}, {1,6,0,0}, {1,0,6,0}, {1.15f,2,-1,0}, {1,-6,-6,0}, {1.5f,0,0,6}, {1,0,0,6}, {1,0,0,3} };
+    for (int c0 = 0; c0 < 2; c0++) {
+        const float ceiling = c0 ? 0.7079f : 1.0f; float worst = 0, low = 1; int at = 0;
+        for (unsigned k = 0; k < 9; k++) for (unsigned i = 0; i < 5; i += 2) {
+            st_reset(rate[i]); st_settle(set[k][0], set[k][1], set[k][2], set[k][3]);
+            float z[4] = {0}; const float al = 1 - expf(-2 * (float)M_PI * 300 / rate[i]), ah = 1 - expf(-2 * (float)M_PI * 9000 / rate[i]);
+            const int m = 32 << (i == 0 ? 0 : i == 2 ? 1 : 3);
+            for (int b = 0; b < 4000; b++) {
+                for (int n = 0; n < m; n++) for (int c = 0; c < 2; c++) { const float r = rnd() * sqrtf(rate[i] / 48000.0f); z[c] += al * (r - z[c]); z[2 + c] += ah * (r - z[2 + c]); x[n][c] = fmaxf(-1, fminf(1, 14 * z[c] + 1.2f * z[2 + c])); }
+                st_process(x, m); low = fminf(low, st_limit(x, m, ceiling));
+                for (int n = 0; n < m; n++) for (int c = 0; c < 2; c++) { const float y = fabsf(x[n][c]); if (y > worst) { worst = y; at = (int)k; } }
+            }
+        }
+        CHECK(worst <= ceiling * 1.00001f && low < 0.5f, "上限 %.2f：輸出峰值最高 %.4f (設定 %d)，最多壓低 %.1f dB", ceiling, worst, at, 20 * log10f(low));
+    }
+    // 限幅中的正弦：增益平穩，失真很小
+    st_reset(48000); st_settle(1, 0, 0, 6);
+    static float keep[48000]; float loud = 0, low = 1;
+    for (int b = 0, i = 0, k = 0; b < 1500 + 1500; b++) {
+        for (int n = 0; n < 32; n++, i++) x[n][0] = x[n][1] = (float)(0.9 * sin(2 * M_PI * 1000.5 * i / 48000.0));
+        st_process(x, 32); const float g = st_limit(x, 32, 1.0f);
+        if (b >= 1500) { low = fminf(low, g); for (int n = 0; n < 32; n++) { loud = fmaxf(loud, fabsf(x[n][0])); keep[k++] = x[n][0]; } }
+    }
+    const double thd = sine_snr(keep, 48000, 2 * M_PI * 1000.5 / 48000);
+    CHECK(thd > 45 && loud <= 1.00001f, "+6 dB 把 1 kHz 推到滿刻度：峰值 %.3f，壓低 %.1f dB，失真 %.0f dB", loud, 20 * log10f(low), -thd);
+}
+
+static void test_tuning(void)
+{
+    printf("6. 房間與立體聲各自的調整值\n");
+    hrtf_params_t p; hrtf_params_default(&p); room_tuning_reset_all();
+    room_tuning_select(&p, HRTF_ROOM_HALL); p.bass_db = 2; p.center_db = -4;
+    room_tuning_set_layout(&p, HRTF_LAYOUT_STEREO);
+    CHECK(p.layout == HRTF_LAYOUT_STEREO && p.width == 1 && p.bass_db == 0 && p.treble_db == 0 && p.center_db == -4, "大廳切到立體聲：寬度與音調為預設值，其餘不變");
+    p.width = 1.3f; p.treble_db = 3; room_tuning_select(&p, HRTF_ROOM_CINEMA);
+    CHECK(p.width == 1.3f && p.treble_db == 3 && p.lfe_db == 10, "立體聲中換房間：寬度與音調不變");
+    room_tuning_set_layout(&p, HRTF_LAYOUT_714); CHECK(p.width == 1 && p.treble_db == -1.5f && p.lfe_db == 10, "回到 7.1.4：影院的值");
+    room_tuning_select(&p, HRTF_ROOM_HALL); CHECK(p.width == 1.15f && p.bass_db == 2 && p.center_db == -4 && p.treble_db == -1, "大廳調整過的值仍在");
+    room_tuning_t t[ROOM_TUNING_SETS]; room_tuning_export(t); room_tuning_reset_all(); room_tuning_import(t);
+    room_tuning_set_layout(&p, HRTF_LAYOUT_AIRPLAY); CHECK(p.width == 1.15f, "切到 AirPlay 不換值");
+    room_tuning_set_layout(&p, HRTF_LAYOUT_STEREO); CHECK(p.width == 1.3f && p.treble_db == 3 && p.bass_db == 0, "立體聲的值存檔後讀回");
+    hrtf_params_t w; hrtf_params_default(&w); volatile float v = w.width; v += 0.05f; v -= 0.05f; w.width = w.ambience = v; hrtf_params_clamp(&w);
+    CHECK(v != 1.0f && w.width == 1.0f && w.ambience == 1.0f, "寬度加減 5%% 後的 %.8f 視為 100%%", v);
+    p.head_cm = 60; room_tuning_reset(&p); CHECK(p.width == 1 && p.treble_db == 0 && p.head_cm == 60 && p.center_db == -4, "立體聲重設：只重設三項");
+    room_tuning_reset_all();
+}
+
 static void test_engine(const uint8_t *blob, size_t len, const char *dump)
 {
-    printf("5. HRTF 引擎\n");
+    printf("7. HRTF 引擎\n");
     CHECK(hrtf_engine_init(blob, len, 48000), "BRIR 資料載入與初始化");
     hrtf_params_t p; hrtf_params_default(&p);
 
@@ -374,6 +477,25 @@ static void test_engine(const uint8_t *blob, size_t len, const char *dump)
         engine_ir(AUDIO_CH_FL, a[0], a[1], 32); hrtf_engine_init(blob, len, 48000); settle(); engine_ir(AUDIO_CH_FL, ref[0], ref[1], 32); worst = 0;
         for (int e = 0; e < 2; e++) for (int i = 0; i < 8 * (int)B; i++) worst = fmax(worst, fabs(a[e][i] - ref[e][i]));
         CHECK(tail < 1e-6 && worst < 1e-4, "離開 BYPASS：沒有殘留的聲音 (%.1e)，響應與重新開機後相同 (差 %.1e)", tail, worst);
+    }
+    // 數位增益：HRTF 的輸出變大，超過滿刻度時由限幅器壓低；BYPASS 不受影響
+    {
+        double worst[2] = {0}; float pk = 0;
+        for (int byp = 0; byp < 2; byp++) {
+            hrtf_params_t q = p; q.bypass = byp; hrtf_engine_set_boost(0); hrtf_engine_set_params(&q); settle(); engine_ir(AUDIO_CH_FL, a[0], a[1], 32); run_silence(60);
+            hrtf_engine_set_boost(6); run_silence(2); engine_ir(AUDIO_CH_FL, b[0], b[1], 32);
+            const float want = byp ? 1.0f : powf(10, 0.3f);
+            for (int e = 0; e < 2; e++) for (int i = 0; i < 32 * (int)B; i++) worst[byp] = fmax(worst[byp], fabs(b[e][i] - want * a[e][i]));
+            run_silence(60);
+        }
+        hrtf_params_t q = p; q.bypass = false; hrtf_engine_set_params(&q); settle();
+        for (int blk = 0; blk < 400; blk++) {
+            for (uint32_t n = 0; n < B; n++) for (int c = 0; c < 2; c++) s_in[n][c] = to_i32(rnd() > 0 ? 0.99 : -0.99);
+            hrtf_engine_process(s_in, s_l, s_r); for (uint32_t i = 0; i < B; i++) pk = fmaxf(pk, fmaxf(fabsf(s_l[i]), fabsf(s_r[i])));
+        }
+        hrtf_engine_set_boost(0); run_silence(600); center_eq_reset(); hrtf_engine_read_meters(&m);     // 靜音時會保留中間聲音的比例，不影響後面的測試
+
+        CHECK(worst[0] < 1e-4 && worst[1] < 1e-7 && pk < 0.95f, "數位增益 +6 dB：HRTF 剛好放大 (差 %.1e)，BYPASS 不變 (差 %.1e)，滿載輸入的峰值 %.3f", worst[0], worst[1], pk);
     }
     p.bypass = false;
 
@@ -506,7 +628,7 @@ static void test_engine(const uint8_t *blob, size_t len, const char *dump)
 
 static void test_vis(void)
 {
-    printf("6. 視覺化分析\n");
+    printf("8. 視覺化分析\n");
     static float x[VIS_FRAMES][2], a[VIS_FRAMES][2], b[VIS_FRAMES][2];
     float db[VIS_BANDS], worst = 0, leak = -200;
     int wrong = 0;
@@ -573,6 +695,8 @@ int main(int argc, char **argv)
     test_rate_conv();
     test_ring();
     test_center();
+    test_stereo();
+    test_tuning();
     test_engine(blob, len, argc > 2 ? argv[2] : NULL);
     test_vis();
     printf(s_fail ? "\n%d 項失敗\n" : "\n全部通過\n", s_fail);

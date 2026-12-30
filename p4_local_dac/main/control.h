@@ -13,3 +13,5 @@ uint8_t control_get_brightness(void);           // 背光百分比，同樣延�
 void    control_set_brightness(uint8_t pct);
 uint8_t control_get_output_rate(void);          // 輸出取樣率：0 = 自動 (與來源相同)，其餘為 rc_rates[] 的編號加 1
 void    control_set_output_rate(uint8_t i);
+uint8_t control_get_boost(void);                // 數位增益：0 = 原始，其餘每級 +3 dB，共 UI_BOOSTS 種
+void    control_set_boost(uint8_t i);
