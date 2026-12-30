@@ -70,7 +70,7 @@ static DSP_HOT void bandpass(const float *restrict x, float *restrict y, float z
 
 // 設 L = c + a、R = c + b，三者互不相關：<L R> = <c c>，a、b 的功率為 <L L> - <c c>、<R R> - <c c>。
 // c 的最小平方誤差估計會避開獨立成分較強的一側，例如人聲加上只在左邊的樂器時幾乎只取右聲道，樂器不受影響
-static DSP_HOT void band_run(band_t *b, const float *restrict l, const float *restrict r, bool on, float *restrict add)
+static DSP_HOT void band_run(band_t *b, const float *restrict l, const float *restrict r, float *restrict add)
 {
     float ll = 0.0f, rr = 0.0f, lr = 0.0f;
     for (uint32_t n = 0; n < B; n++) {
@@ -90,7 +90,7 @@ static DSP_HOT void band_run(band_t *b, const float *restrict l, const float *re
         b->wl = pc * pb * d;
         b->wr = pc * pa * d;
     }
-    const float tl = on ? b->k * b->wl : 0.0f, tr = on ? b->k * b->wr : 0.0f;
+    const float tl = b->k * b->wl, tr = b->k * b->wr;
     const float dl = (tl - b->gl) * inv, dr = (tr - b->gr) * inv;
     float gl = b->gl, gr = b->gr;
     for (uint32_t n = 0; n < B; n++) {
@@ -102,7 +102,7 @@ static DSP_HOT void band_run(band_t *b, const float *restrict l, const float *re
     b->gr = tr;
 }
 
-DSP_HOT void center_eq_process(float *l, float *r, bool on)
+DSP_HOT void center_eq_process(float *l, float *r)
 {
     if (s_lo.k == 0.0f && s_hi.k == 0.0f && s_lo.gl == 0.0f && s_lo.gr == 0.0f &&
         s_hi.gl == 0.0f && s_hi.gr == 0.0f) {
@@ -112,10 +112,10 @@ DSP_HOT void center_eq_process(float *l, float *r, bool on)
     memset(add, 0, sizeof(add));
     lowpass(l, x[0], &s_lp[0]);
     lowpass(r, x[1], &s_lp[1]);
-    band_run(&s_lo, x[0], x[1], on, add);
+    band_run(&s_lo, x[0], x[1], add);
     bandpass(l, x[0], s_bp[0]);
     bandpass(r, x[1], s_bp[1]);
-    band_run(&s_hi, x[0], x[1], on, add);
+    band_run(&s_hi, x[0], x[1], add);
     for (uint32_t n = 0; n < B; n++) {
         l[n] += add[n];
         r[n] += add[n];

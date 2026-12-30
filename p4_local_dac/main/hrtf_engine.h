@@ -42,6 +42,7 @@ typedef enum {
     HRTF_LAYOUT_51 = 0,         // 環繞 110 度
     HRTF_LAYOUT_71,             // 側環繞 90 度 + 後環繞 135 度
     HRTF_LAYOUT_714,            // 7.1 + 天花板 4 聲道
+    HRTF_LAYOUT_STEREO,         // 兩聲道直通，44.1 ~ 384 kHz：不經過本引擎，見 audio_task.c
     HRTF_LAYOUT_USB_COUNT,      // 以上為 USB 的格式
     HRTF_LAYOUT_AIRPLAY = HRTF_LAYOUT_USB_COUNT,    // 立體聲 (FL、FR)，聲音來源改為 AirPlay
     HRTF_LAYOUT_COUNT
@@ -51,7 +52,7 @@ typedef struct {
     uint8_t layout;             // hrtf_layout_t：同時決定聲音來源，以及 USB 對電腦宣告的聲道數
     uint8_t profile;            // hrtf_profile_t
     uint8_t room;               // hrtf_room_t
-    bool    bypass;             // true = ITU 平面降混 (聲道格式沿用 layout)
+    bool    bypass;             // true = 只做 ITU 平面降混與音量，其餘演算全部停止 (聲道格式沿用 layout)
     float   ambience;           // 房間反射與殘響量 0.0 ~ 1.5 (1.0 = 物理模型原值)
     float   head_cm;            // 頭圍 52 ~ 63 cm，決定雙耳時間差
     float   width;              // 150 Hz 以上的左右寬度 0.5 ~ 1.5
@@ -67,7 +68,7 @@ typedef struct {
     float    in_peak[AUDIO_IN_CHANNELS];        // 讀取後歸零
     float    out_peak[AUDIO_OUT_CHANNELS];
     float    limiter_db;                        // 期間最大限幅量 (<= 0)
-    uint32_t active_taps;                       // 目前實際卷積長度
+    uint32_t active_taps;                       // 目前實際卷積長度；0 = 沒有執行 HRTF
 } hrtf_meters_t;
 
 bool hrtf_engine_init(const uint8_t *brir_blob, size_t len, uint32_t fs);
@@ -92,5 +93,8 @@ void hrtf_engine_set_rate(uint32_t fs);
 void hrtf_engine_set_max_parts(uint32_t parts);         // 過載保護：限制卷積分割數 (4 的倍數)
 void hrtf_engine_process(const int32_t in[][AUDIO_IN_CHANNELS], float *out_l, float *out_r);
 void hrtf_engine_read_meters(hrtf_meters_t *m);         // 任意任務可呼叫
+// 立體聲直通：取得音量 (電腦 x 本機)；更新電平表與波形，decim 為取樣率相對 44.1 / 48 kHz 的倍數 (n 須為其倍數)
+float hrtf_engine_output_gain(void);
+void hrtf_engine_note_stereo(const int32_t (*x)[2], uint32_t n, uint32_t decim, float gain);
 void hrtf_engine_read_scope(float (*dst)[2], uint32_t n);        // 最近 n 個輸出樣本 (最舊的在前，已除去音量)，n <= 4096，供畫面使用
 void hrtf_engine_read_input_hold(float pk[AUDIO_IN_CHANNELS]);  // 上次呼叫以來的輸入最大峰值 (檢查電腦送出哪些聲道)

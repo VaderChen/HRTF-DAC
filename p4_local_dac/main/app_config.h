@@ -6,7 +6,7 @@
 // ESP32-P4-WIFI6-Touch-LCD-4.3 + GY-PCM5102 專案設定
 // =============================================================================
 
-// --- 音訊格式：USB 5.1 / 7.1 / 7.1.4 (24-bit，32-bit slot) -> 雙耳立體聲 (32-bit I2S) ---
+// --- 音訊格式：USB 5.1 / 7.1 / 7.1.4 (44.1、48 kHz) -> 雙耳立體聲；USB 立體聲 (44.1 ~ 384 kHz) -> 直通 ---
 #define AUDIO_RATE_44K1             44100U
 #define AUDIO_RATE_48K              48000U
 #define AUDIO_RATE_DEFAULT          AUDIO_RATE_48K
@@ -42,9 +42,9 @@ typedef enum { MEDIA_PREV, MEDIA_PLAY_PAUSE, MEDIA_NEXT, MEDIA_KEYS } media_key_
 #define HRTF_SURR_PARTS_714         (HRTF_IR_PARTS - HRTF_TOP_PARTS)
 #define HRTF_TOP_TAPS               (HRTF_TOP_PARTS * DSP_BLOCK_FRAMES)
 
-// --- USB -> DSP 環形緩衝區 (2 的冪次) ---
-#define RING_BUF_CAPACITY_FRAMES    1024U
-#define RING_BUF_PREFILL_FRAMES     384U    // 起播預填與漂移補償目標水位 (8 ms)
+// --- USB -> DSP 環形緩衝區 ---
+#define RING_BUF_WORDS              6144U   // 12 聲道 512 幀 (10.7 ms)，或立體聲 3072 幀 (384 kHz 為 8 ms)
+#define RING_BUF_PREFILL_FRAMES     320U    // 起播預填與時脈追蹤的目標水位：6.7 ms (立體聲見 audio_task.c)
 
 // --- GY-PCM5102 接線 (40-pin 排針同一排的連續腳位) ---
 //   Pin  8 = GPIO2 -> BCK      Pin 12 = GPIO3 -> LCK (背面標 RCK)
@@ -54,7 +54,7 @@ typedef enum { MEDIA_PREV, MEDIA_PLAY_PAUSE, MEDIA_NEXT, MEDIA_KEYS } media_key_
 #define I2S_PIN_BCLK                2
 #define I2S_PIN_LRC                 3
 #define I2S_PIN_DOUT                4
-#define I2S_DMA_DESC_NUM            4       // 4 x 128 幀 = 10.7 ms
+#define I2S_DMA_DESC_NUM            4       // 48 kHz：4 x 128 幀 = 10.7 ms；更高的輸出取樣率見 audio_task.c
 #define I2S_DMA_FRAME_NUM           128
 
 // --- FreeRTOS 任務配置：Core 1 專責 DSP，Core 0 處理 USB / 畫面 / 指令 ---

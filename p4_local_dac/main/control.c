@@ -19,6 +19,7 @@
 #include "audio_input.h"
 #include "audio_task.h"
 #include "hrtf_engine.h"
+#include "rate_conv.h"
 #include "room_tuning.h"
 #include "ui_rotate.h"
 #include "ui_text.h"
@@ -30,7 +31,9 @@ static const char *TAG = "ctrl";
 #define NVS_KEY         "params"
 #define NVS_KEY_UI      "ui"        // 由低位元組起：語言、配色、首頁視覺化、畫面方向
 #define NVS_KEY_BRIGHT  "bright"    // 背光百分比
-#define SETTINGS_VER    5U          // 第 2 版沒有 height_db；第 3 版以前 7、8 號分別是舊的 Over-Ear 與 Over-Ear+，現在只有 7 號；第 4 版以前沒有 rooms
+#define NVS_KEY_RATE    "outrate"   // 輸出取樣率的編號
+#define SETTINGS_VER    6U          // 第 2 版沒有 height_db；第 3 版以前 7、8 號分別是舊的 Over-Ear 與 Over-Ear+，現在只有 7 號；第 4 版以前沒有 rooms；
+                                    // 第 5 版以前沒有立體聲直通，3 號是 AirPlay
 #define SAVE_DELAY_US   3000000     // 最後一次調整 3 秒後才寫入，避免拖動滑桿時反覆抹寫
 #define SAVE_FORCE_US   30000000    // 寫入 Flash 會暫停 CPU：播放中先等待，最長延後 30 秒
 
@@ -46,6 +49,8 @@ static _Atomic uint32_t s_ui = UI_THEME_DEFAULT << 8;
 static uint32_t      s_ui_saved;
 static _Atomic uint8_t s_bright = UI_BRIGHT_DEFAULT;
 static uint8_t       s_bright_saved = UI_BRIGHT_DEFAULT;
+static _Atomic uint8_t s_out_rate;
+static uint8_t       s_out_rate_saved;
 static float         s_core_load[2];
 
 void control_get_ui_prefs(uint8_t *lang, uint8_t *theme, uint8_t *vis, uint8_t *rot)
@@ -67,6 +72,15 @@ uint8_t control_get_brightness(void) { return atomic_load(&s_bright); }
 void control_set_brightness(uint8_t pct)
 {
     atomic_store(&s_bright, pct < UI_BRIGHT_MIN ? UI_BRIGHT_MIN : pct > 100U ? 100U : pct);
+}
+
+uint8_t control_get_output_rate(void) { return atomic_load(&s_out_rate); }
+
+void control_set_output_rate(uint8_t i)
+{
+    i = i <= RC_RATES ? i : 0U;
+    atomic_store(&s_out_rate, i);
+    audio_task_set_output_rate(i ? rc_rates[i - 1U] : 0U);
 }
 
 static bool last_run_crashed(void)
@@ -94,7 +108,7 @@ void control_load_settings(void)
         size_t len = sizeof(s);
         memset(&s, 0, sizeof(s));           // 舊版較短，缺少的欄位為 0
         if (nvs_get_blob(h, NVS_KEY, &s, &len) == ESP_OK &&
-            ((len == sizeof(s) && s.version == SETTINGS_VER) || (len == offsetof(settings_t, rooms) && (s.version == 4U || s.version == 3U)) ||
+            ((len == sizeof(s) && (s.version == SETTINGS_VER || s.version == 5U)) || (len == offsetof(settings_t, rooms) && (s.version == 4U || s.version == 3U)) ||
              (len == offsetof(settings_t, p.height_db) && s.version == 2U))) {
             p = s.p;
             if (s.version >= 5U) {
@@ -102,6 +116,9 @@ void control_load_settings(void)
             }
             if (s.version < 4U && p.profile == 8U) {
                 p.profile = HRTF_PROFILE_OVER_EAR;
+            }
+            if (s.version < 6U && p.layout == 3U) {
+                p.layout = HRTF_LAYOUT_AIRPLAY;
             }
             p.bypass = false;               // A/B 比較用的暫時狀態，開機一律回到 HRTF
             p.volume_db = 0.0f;             // 音量與電腦共用，由電腦記住
@@ -118,6 +135,11 @@ void control_load_settings(void)
         if (nvs_get_u8(h, NVS_KEY_BRIGHT, &bright) == ESP_OK) {
             control_set_brightness(bright);
             s_bright_saved = control_get_brightness();
+        }
+        uint8_t rate;
+        if (nvs_get_u8(h, NVS_KEY_RATE, &rate) == ESP_OK) {
+            control_set_output_rate(rate);
+            s_out_rate_saved = control_get_output_rate();
         }
         nvs_close(h);
     }
@@ -143,12 +165,13 @@ static void save_settings(const hrtf_params_t *p, const room_tuning_t rooms[HRTF
     }
 }
 
-static void save_ui(uint32_t v, uint8_t bright)
+static void save_ui(uint32_t v, uint8_t bright, uint8_t rate)
 {
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
-        if (nvs_set_u32(h, NVS_KEY_UI, v) == ESP_OK && nvs_set_u8(h, NVS_KEY_BRIGHT, bright) == ESP_OK && nvs_commit(h) == ESP_OK) {
-            ESP_LOGI(TAG, "display settings saved");
+        if (nvs_set_u32(h, NVS_KEY_UI, v) == ESP_OK && nvs_set_u8(h, NVS_KEY_BRIGHT, bright) == ESP_OK &&
+            nvs_set_u8(h, NVS_KEY_RATE, rate) == ESP_OK && nvs_commit(h) == ESP_OK) {
+            ESP_LOGI(TAG, "display and output settings saved");
         }
         nvs_close(h);
     }
@@ -206,7 +229,7 @@ static void print_help(void)
 {
     out("\r\n=== ESP32-P4 HRTF DAC ===\r\n"
         " h help   i status   t self-test   0 defaults   o rotate screen   R reboot\r\n"
-        " m 5.1/7.1/7.1.4/bypass/AirPlay   p input peaks   b bypass on/off   v next profile   n next room   +/- volume\r\n"
+        " m 5.1/7.1/7.1.4/bypass/stereo/AirPlay   f output sample rate   p input peaks   b bypass on/off   v next profile   n next room   +/- volume\r\n"
         " , previous track   / play or pause   . next track\r\n");
     out(" e/E ambience   k/K head size   w/W width   c/C center   s/S surround\r\n"
         " l/L LFE   d/D bass   x/X treble      u/U front height   (lower case = down, upper case = up)\r\n");
@@ -215,7 +238,7 @@ static void print_help(void)
 static void print_params(const hrtf_params_t *p)
 {
     out("[%s %s] profile=%s room=%s ambience=%.0f%% head=%.1fcm width=%.0f%%\r\n",
-        hrtf_layout_name(p->layout), p->bypass ? "BYPASS" : "HRTF", hrtf_profile_name(p->profile), hrtf_room_name(p->room),
+        hrtf_layout_name(p->layout), p->layout == HRTF_LAYOUT_STEREO ? "direct" : p->bypass ? "BYPASS" : "HRTF", hrtf_profile_name(p->profile), hrtf_room_name(p->room),
         p->ambience * 100.0f, p->head_cm, p->width * 100.0f);
     out("  center=%+.1f surround=%+.1f LFE=%+.1f bass=%+.1f treble=%+.1f front height=%+.1f dB\r\n",
         p->center_db, p->surround_db, p->lfe_db, p->bass_db, p->treble_db, p->height_db);
@@ -239,9 +262,10 @@ static void print_status(void)
         (unsigned)u.vol_sent, (unsigned)u.vol_read,
         (unsigned)u.packets, (unsigned)u.bad_packets);
     out("  DSP: load=%.1f%% peak=%.1f%% max_taps=%u | drift=%+.0f ppm level=%.0f underrun=%u overrun=%u\r\n"
-        "  I2S: late buffers=%u, longest gap=%.1f ms (limit 10.7)\r\n",
+        "  I2S: %u -> %u Hz (setting: %s), %s%s, late buffers=%u, longest gap=%.1f ms (limit %.1f)\r\n",
         a.load_avg, a.load_peak, (unsigned)a.max_taps, a.drift_ppm, a.level, (unsigned)a.underruns, (unsigned)a.overruns,
-        (unsigned)a.dma_late, a.gap_max_ms);
+        (unsigned)a.rate, (unsigned)a.out_rate, control_get_output_rate() ? "fixed" : "auto",
+        a.host_clock ? "source follows our clock" : "resampling to our clock", a.exact ? ", bit-exact" : "", (unsigned)a.dma_late, a.gap_max_ms, a.buffer_ms);
     char air[320];
     if (airplay_describe(air, sizeof(air))) {
         out("%s", air);
@@ -292,12 +316,20 @@ static void handle_key(char c)
         case 'R': out("reboot\r\n"); vTaskDelay(pdMS_TO_TICKS(100)); esp_restart(); return;
         case '0': hrtf_params_default(&p); room_tuning_reset_all(); break;
         case 'b': p.bypass = !p.bypass; break;
-        case 'm':                                       // 5.1 -> 7.1 -> 7.1.4 -> BYPASS -> AirPlay -> 5.1
+        case 'm':                                       // 5.1 -> 7.1 -> 7.1.4 -> BYPASS -> 立體聲 -> AirPlay -> 5.1
             if (p.layout == HRTF_LAYOUT_AIRPLAY)        { p.bypass = false; p.layout = HRTF_LAYOUT_51; }
-            else if (p.bypass)                          { p.bypass = false; p.layout = HRTF_LAYOUT_AIRPLAY; }
-            else if (p.layout + 1U < HRTF_LAYOUT_USB_COUNT) { p.layout++; }
+            else if (p.layout == HRTF_LAYOUT_STEREO)    { p.bypass = false; p.layout = HRTF_LAYOUT_AIRPLAY; }
+            else if (p.bypass)                          { p.bypass = false; p.layout = HRTF_LAYOUT_STEREO; }
+            else if (p.layout < HRTF_LAYOUT_714)        { p.layout++; }
             else                                        { p.bypass = true; }
             break;
+        case 'f': {
+            const uint8_t next = (uint8_t)((control_get_output_rate() + 1U) % (RC_RATES + 1U));
+            control_set_output_rate(next);
+            if (next) out("output sample rate: %u Hz\r\n", (unsigned)rc_rates[next - 1U]);
+            else      out("output sample rate: same as the source\r\n");
+            return;
+        }
         case 'v': p.profile = (uint8_t)((p.profile + 1U) % HRTF_PROFILE_COUNT); break;
         case 'n': room_tuning_select(&p, (p.room + 1U) % HRTF_ROOM_COUNT); break;
         case '+': case '=': case '-': {
@@ -356,7 +388,7 @@ static void control_task(void *arg)
     s_uart_vprintf = esp_log_set_vprintf(log_vprintf);
     hrtf_params_t last = s_saved;
     uint32_t last_ui = s_ui_saved;
-    uint8_t last_bright = s_bright_saved;
+    uint8_t last_bright = s_bright_saved, last_rate = s_out_rate_saved;
     int64_t changed = 0;
 
     for (;;) {
@@ -377,11 +409,12 @@ static void control_task(void *arg)
         audio_input_poll(p.layout);
         measure_cores();
         const uint32_t ui = atomic_load(&s_ui);
-        const uint8_t bright = control_get_brightness();
-        if (!params_equal(&p, &last) || ui != last_ui || bright != last_bright) {
+        const uint8_t bright = control_get_brightness(), rate = control_get_output_rate();
+        if (!params_equal(&p, &last) || ui != last_ui || bright != last_bright || rate != last_rate) {
             last = p;
             last_ui = ui;
             last_bright = bright;
+            last_rate = rate;
             changed = esp_timer_get_time();
         }
         const int64_t age = changed ? esp_timer_get_time() - changed : 0;
@@ -394,10 +427,11 @@ static void control_task(void *arg)
                 s_saved = p;
                 memcpy(s_saved_rooms, rooms, sizeof(rooms));
             }
-            if (ui != s_ui_saved || bright != s_bright_saved) {
-                save_ui(ui, bright);
+            if (ui != s_ui_saved || bright != s_bright_saved || rate != s_out_rate_saved) {
+                save_ui(ui, bright, rate);
                 s_ui_saved = ui;
                 s_bright_saved = bright;
+                s_out_rate_saved = rate;
             }
         }
         vTaskDelay(pdMS_TO_TICKS(10));

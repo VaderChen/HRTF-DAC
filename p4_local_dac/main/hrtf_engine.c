@@ -14,7 +14,9 @@
 #define CENTER_ER       0.70f           // 中置 (對白) 的反射量略減，維持清晰度
 #define HEIGHT_HZ       7000.0f         // 這個頻帶的能量愈多，前方聲音聽起來愈高
 #define HEIGHT_Q        3.0f
-#define LIM_THRESH      0.944f          // -0.5 dBFS
+#define LIM_THRESH      0.944f          // -0.5 dBTP (樣本之間的峰值也算在內)
+#define LIM_HOLD_S      0.020f          // 增益到位後先維持 20 ms 再釋放：低音的波峰之間增益不變，不產生失真
+#define LIM_REL_S       0.080f
 #define LIM_LOOK        64U             // 前視 1.3 ms
 
 static const uint8_t s_ch_map[HRTF_DIR_CHANNELS] = {
@@ -22,9 +24,9 @@ static const uint8_t s_ch_map[HRTF_DIR_CHANNELS] = {
     AUDIO_CH_TFL, AUDIO_CH_TFR, AUDIO_CH_TBL, AUDIO_CH_TBR
 };
 // 各格式使用的聲道數與 BRIR 資料聲道
-static const uint8_t s_src_count[HRTF_LAYOUT_COUNT] = { 5, 7, 11, 2 };
+static const uint8_t s_src_count[HRTF_LAYOUT_COUNT] = { 5, 7, 11, 2, 2 };
 static const uint8_t s_data_ch[HRTF_LAYOUT_COUNT][HRTF_EAR_CHANNELS] = {
-    { 0, 1, 2, 3, 4 }, { 0, 1, 2, 5, 6, 7, 8 }, { 0, 1, 2, 5, 6, 7, 8 }, { 0, 1 }
+    { 0, 1, 2, 3, 4 }, { 0, 1, 2, 5, 6, 7, 8 }, { 0, 1, 2, 5, 6, 7, 8 }, { 0, 1 }, { 0, 1 }
 };
 // 濾波器放在 bank 的 7 個位置，每個位置 12 段。7.1.4 時天花板聲道 TFL TFR TBL TBR 借用 SL SR BL BR 位置的最後 4 段，
 // 因此換組時同一位置的兩個聲道要一起換
@@ -81,6 +83,7 @@ static uint32_t   s_bass_run, s_treb_run;      // 還要執行的區塊數，見
 static float      s_wlp_l, s_wlp_r;
 static uint32_t   s_dsp_fs;
 static float      s_g[HRTF_DIR_CHANNELS], s_g_lfe, s_g_out, s_g_width, s_bypass_mix;
+static bool       s_resting;            // BYPASS：演算已停止，歷史資料已清除
 
 static float s_in[HRTF_DIR_CHANNELS][B] __attribute__((aligned(64)));
 static float s_lfe[B], s_bus[4][B];
@@ -90,10 +93,15 @@ static float s_lfe[B], s_bus[4][B];
 _Static_assert(B == 2 * LIM_LOOK, "limiter_delay() and the ring position assume this");
 static float    s_dl[LIM_LOOK], s_dr[LIM_LOOK];
 static uint32_t s_gh[LIM_LOOK], s_lim_sum, s_lim_low;   // s_lim_low：最近一次需要衰減的時間
+static uint32_t s_lim_hold, s_lim_hold_n;               // 目前增益最近一次被用到的時間、維持的樣本數
 static bool     s_lim_idle;             // 視窗內完全沒有衰減
 static float    s_lim_g, s_lim_rel;
 static float    s_dq_v[LIM_LOOK * 2U];  // 滑動視窗最小值的單調佇列
 static uint32_t s_dq_t[LIM_LOOK * 2U], s_dq_h, s_dq_e, s_lim_t;
+#define TP_TAPS         12U             // 樣本之間的峰值：1/4、1/2、3/4 位置的內插 (18 kHz 以下誤差 < 0.1 dB)
+#define TP_MID          (TP_TAPS / 2U - 1U)
+#define TP_MAX_GAIN     1.92f           // 內插係數絕對值總和：樣本峰值低於門檻的 1/1.92 時，樣本之間不可能超過門檻
+static float    s_tp[2][TP_TAPS - 1U + B];
 
 // ---- 電平表 ----
 static _Atomic float s_pk_in[AUDIO_IN_CHANNELS], s_pk_hold[AUDIO_IN_CHANNELS], s_pk_out[AUDIO_OUT_CHANNELS], s_lim_min;
@@ -162,13 +170,13 @@ void hrtf_engine_set_host_volume(float db, bool mute)
 
 const char *hrtf_layout_name(uint32_t l)
 {
-    static const char *const names[HRTF_LAYOUT_COUNT] = { "5.1", "7.1", "7.1.4", "AirPlay" };
+    static const char *const names[HRTF_LAYOUT_COUNT] = { "5.1", "7.1", "7.1.4", "Stereo", "AirPlay" };
     return names[l < HRTF_LAYOUT_COUNT ? l : 0U];
 }
 
 uint32_t hrtf_layout_channels(uint32_t l)
 {
-    static const uint8_t n[HRTF_LAYOUT_COUNT] = { 6, 8, 12, 2 };
+    static const uint8_t n[HRTF_LAYOUT_COUNT] = { 6, 8, 12, 2, 2 };
     return n[l < HRTF_LAYOUT_COUNT ? l : 0U];
 }
 
@@ -335,10 +343,16 @@ bool hrtf_engine_service(void)
     }
     hrtf_params_t p;
     hrtf_engine_get_params(&p);
-    const ir_key_t key = {
+    ir_key_t key = {
         .layout = p.layout, .profile = p.profile, .room = p.room, .ambience = p.ambience, .head_cm = p.head_cm,
         .height_db = p.height_db, .fs = atomic_load(&s_fs),
     };
+    if (key.layout == HRTF_LAYOUT_STEREO) {             // 直通時不需要濾波器，保留原有的；開機時仍先建立一組
+        if (s_built.fs != 0U) {
+            return false;
+        }
+        key.layout = HRTF_LAYOUT_51;
+    }
     if (key.layout == s_built.layout && key.profile == s_built.profile && key.room == s_built.room &&
         key.ambience == s_built.ambience && key.head_cm == s_built.head_cm &&
         key.height_db == s_built.height_db && key.fs == s_built.fs) {
@@ -407,6 +421,23 @@ static inline void raise_to(_Atomic float *hold, float v)
     if (v > atomic_load_explicit(hold, memory_order_relaxed)) atomic_store_explicit(hold, v, memory_order_relaxed);
 }
 
+// 樣本 k 與 k + 1 之間 (含兩端) 的最大絕對值；x 指向 k - TP_MID
+static DSP_HOT float true_peak(const float *x)
+{
+    static const float q[TP_TAPS] = { -0.003911f, 0.012794f, -0.031088f, 0.067717f, -0.157310f, 0.889889f,
+                                      0.297075f, -0.112877f, 0.055840f, -0.027254f, 0.011631f, -0.003652f };
+    static const float h[TP_TAPS / 2U] = { -0.005317f, 0.017154f, -0.040891f, 0.086172f, -0.185050f, 0.627126f };
+    float a = 0.0f, b = 0.0f, c = 0.0f;
+    for (uint32_t i = 0; i < TP_TAPS; i++) {
+        a += q[i] * x[i];
+        c += q[TP_TAPS - 1U - i] * x[i];
+    }
+    for (uint32_t i = 0; i < TP_TAPS / 2U; i++) {
+        b += h[i] * (x[i] + x[TP_TAPS - 1U - i]);
+    }
+    return fmaxf(fmaxf(fabsf(a), fabsf(c)), fmaxf(fabsf(b), fmaxf(fabsf(x[TP_MID]), fabsf(x[TP_MID + 1U]))));
+}
+
 // 沒有衰減時只剩前視延遲，不需逐樣本計算增益
 static DSP_SHARED void limiter_delay(float *restrict x, float *restrict d)
 {
@@ -418,9 +449,23 @@ static DSP_SHARED void limiter_delay(float *restrict x, float *restrict d)
     }
 }
 
-static DSP_HOT void limiter(float *l, float *r)
+// armed = false：不再限幅。若正在衰減，增益照釋放時間回到 1，之後只剩固定的延遲
+static DSP_HOT void limiter(float *l, float *r, bool armed)
 {
-    if (s_lim_idle && block_peak(l, B) <= LIM_THRESH && block_peak(r, B) <= LIM_THRESH) {
+    // 內插需要後面的 6 個樣本，因此聲音先延遲 TP_MID + 1 個樣本，s_tp 保留前後文
+    float *const io[2] = { l, r };
+    float in_pk[2];
+    for (uint32_t c = 0; c < 2U; c++) {
+        memcpy(s_tp[c], &s_tp[c][B], (TP_TAPS - 1U) * sizeof(float));
+        memcpy(&s_tp[c][TP_TAPS - 1U], io[c], B * sizeof(float));
+        memcpy(io[c], &s_tp[c][TP_MID], B * sizeof(float));
+        in_pk[c] = block_peak(s_tp[c], TP_TAPS - 1U + B);
+    }
+    if (!armed) {
+        in_pk[0] = in_pk[1] = 0.0f;
+    }
+    const float quiet = LIM_THRESH / TP_MAX_GAIN;
+    if (s_lim_idle && in_pk[0] <= quiet && in_pk[1] <= quiet) {
         limiter_delay(l, s_dl);
         limiter_delay(r, s_dr);
         raise_to(&s_pk_out[0], block_peak(l, B));
@@ -434,11 +479,16 @@ static DSP_HOT void limiter(float *l, float *r)
     uint32_t gmin = LIM_ONE * LIM_LOOK, sum = s_lim_sum;
     for (uint32_t n = 0; n < B; n++) {
         const uint32_t pos = n % LIM_LOOK;
-        const float p = fmaxf(fabsf(l[n]), fabsf(r[n]));
+        const float pl = (in_pk[0] > quiet) ? true_peak(&s_tp[0][n]) : 0.0f;
+        const float pr = (in_pk[1] > quiet) ? true_peak(&s_tp[1][n]) : 0.0f;
+        const float p = fmaxf(pl, pr);
         float want = 1.0f;
         if (p > LIM_THRESH) {
             want = LIM_THRESH / p;
             s_lim_low = s_lim_t;
+            if (want < s_lim_g * 1.005f) {
+                s_lim_hold = s_lim_t + 1U;                  // 這個增益仍然需要
+            }
         }
         // 過去 LIM_LOOK + 1 個樣本的最小需求增益
         const uint32_t mask = LIM_LOOK * 2U - 1U;
@@ -453,7 +503,9 @@ static DSP_HOT void limiter(float *l, float *r)
         }
         s_lim_t++;
         const float win = s_dq_v[s_dq_h & mask];
-        s_lim_g += (1.0f - s_lim_g) * s_lim_rel;            // 釋放約 80 ms
+        if (s_lim_t - s_lim_hold > s_lim_hold_n) {
+            s_lim_g += (1.0f - s_lim_g) * s_lim_rel;
+        }
         if (s_lim_g > 0.99985f) {
             s_lim_g = fminf(s_lim_g + 3.0e-7f, 1.0f);       // 最後 0.001 dB 等速回到 1，否則增量小於浮點解析度而停住
         }
@@ -506,28 +558,37 @@ static void apply_info(void)
     center_eq_config(s_info.fs, &s_info.center, s_info.itd);
 }
 
+// 清除限幅器以外的歷史資料
+static void reset_history(void)
+{
+    memset(s_lfe_z, 0, sizeof(s_lfe_z));
+    memset(s_bass_z, 0, sizeof(s_bass_z));
+    memset(s_treb_z, 0, sizeof(s_treb_z));
+    s_wlp_l = s_wlp_r = 0.0f;
+    s_bass_run = s_treb_run = 0;
+    fc_reset();
+    late_reverb_reset();
+    center_eq_reset();
+}
+
 void hrtf_engine_set_rate(uint32_t fs)
 {
     atomic_store(&s_fs, fs);
     s_dsp_fs = fs;
     s_lfe_c = design_lowpass(120.0f, (float)fs);
     s_bass_db = s_treb_db = 1000.0f;                    // 強制重算
-    memset(s_lfe_z, 0, sizeof(s_lfe_z));
-    memset(s_bass_z, 0, sizeof(s_bass_z));
-    memset(s_treb_z, 0, sizeof(s_treb_z));
-    s_wlp_l = s_wlp_r = 0.0f;
     memset(s_dl, 0, sizeof(s_dl));
     memset(s_dr, 0, sizeof(s_dr));
     for (uint32_t i = 0; i < LIM_LOOK; i++) s_gh[i] = LIM_ONE;
     s_lim_sum = LIM_ONE * LIM_LOOK;
     s_lim_g = 1.0f;
     s_lim_idle = true;
-    s_bass_run = s_treb_run = 0;
+    memset(s_tp, 0, sizeof(s_tp));
     s_dq_h = s_dq_e = s_lim_t = s_lim_low = 0;
-    s_lim_rel = 1.0f - expf(-1.0f / (0.080f * (float)fs));
-    fc_reset();
-    late_reverb_reset();
-    center_eq_reset();
+    s_lim_hold_n = (uint32_t)(LIM_HOLD_S * (float)fs);
+    s_lim_hold = 0U - s_lim_hold_n - 1U;
+    s_lim_rel = 1.0f - expf(-1.0f / (LIM_REL_S * (float)fs));
+    reset_history();
 }
 
 void hrtf_engine_set_max_parts(uint32_t parts)
@@ -584,6 +645,171 @@ static inline void note_peak(uint32_t ch, float pk)
     raise_to(&s_pk_hold[ch], pk);
 }
 
+// 留一份給視覺化：除去音量，小音量時圖形仍看得清楚 (限幅器有前視延遲，取最近三個區塊的最大音量)
+static void write_scope(const float *l, const float *r, float volume)
+{
+    if (!s_scope) {
+        return;
+    }
+    static float v1, v2;
+    const float vm = fmaxf(volume, fmaxf(v1, v2)), inv = (vm > 1.0e-3f) ? 1.0f / vm : 0.0f;
+    v2 = v1;
+    v1 = volume;
+    const uint32_t pos = atomic_load_explicit(&s_scope_pos, memory_order_relaxed);
+    float (*dst)[2] = s_scope + (pos & (SCOPE_FRAMES - 1U));    // 區塊長度整除環形長度，不會跨越結尾
+    for (uint32_t n = 0; n < B; n++) {
+        dst[n][0] = l[n] * inv;
+        dst[n][1] = r[n] * inv;
+    }
+    atomic_store_explicit(&s_scope_pos, pos + B, memory_order_release);
+}
+
+// ---- 換組的兩個步驟 (狀態說明見 IR_IDLE 等的定義) ----
+// COPIED：聲道 s_swap_pos 切回 s_live，並移到下一個聲道。回傳新的狀態
+static uint32_t swap_finish(uint32_t mp)
+{
+    const uint32_t c = s_swap_pos;
+    s_view[c] = view_in(s_live, c);
+    if (c >= TOP_SLOT0) {
+        s_view[c + EAR - TOP_SLOT0] = view_in(s_live, c + EAR - TOP_SLOT0);
+    }
+    if (++s_swap_pos < (s_n_src < EAR ? s_n_src : EAR)) {
+        return IR_READY;
+    }
+    s_swap_pos = 0;
+    s_n_src = s_info.n_src;                             // 7.1 -> 5.1：停用多餘聲道
+    fc_set_sources(s_n_src);
+    atomic_store_explicit(&s_active_taps, (mp < s_info.parts ? mp : s_info.parts) * B, memory_order_relaxed);
+    atomic_store_explicit(&s_ir_state, IR_IDLE, memory_order_release);
+    return IR_IDLE;
+}
+
+// READY：取得聲道 s_swap_pos 的新濾波器，回傳要淡化的聲道 (位元遮罩)
+static uint32_t swap_begin(fc_view_t next[HRTF_DIR_CHANNELS])
+{
+    const uint32_t c = s_swap_pos;
+    if (c == 0U) {
+        if (s_info.n_src > s_n_src) {
+            s_n_src = s_info.n_src;
+            fc_set_sources(s_n_src);
+        }
+        apply_info();
+    }
+    uint32_t fade = 1U << c;
+    next[c] = view_in(s_stage, c);
+    if (has_top(s_n_src) && c >= TOP_SLOT0) {           // 同一位置的天花板聲道一起換
+        const uint32_t t = c + EAR - TOP_SLOT0;
+        next[t] = view_in(s_stage, t);
+        fade |= 1U << t;
+    }
+    return fade;
+}
+
+static void swap_commit(const fc_view_t next[HRTF_DIR_CHANNELS], uint32_t fade)
+{
+    for (uint32_t k = s_swap_pos; k < HRTF_DIR_CHANNELS; k++) {
+        if ((fade >> k) & 1U) s_view[k] = next[k];
+    }
+    atomic_store_explicit(&s_ir_state, IR_STAGED, memory_order_release);
+}
+
+// BYPASS：ITU-R BS.775 平面降混 (天花板聲道以 -3 dB 併入同側的前 / 後聲道，LFE 為兩耳各 +3 dB)，不含其他處理。
+// 以 m0 -> m1 的比例取代 l、r 原有的內容；輸入為原始樣本，g0 -> g1 為輸出音量
+static DSP_HOT void downmix(const int32_t in[][AUDIO_IN_CHANNELS], float *l, float *r, float m0, float m1, float g0, float g1)
+{
+    const float k = 0.70710678f, scale = 1.0f / 2147483648.0f;
+    const float dm = (m1 - m0) / (float)B, dg = (g1 - g0) * (scale / (float)B);
+    float m = m0, g = g0 * scale;
+    for (uint32_t n = 0; n < B; n++) {
+        const int32_t *const x = in[n];
+        const float mid = k * (float)x[AUDIO_CH_FC] + 1.41421356f * (float)x[AUDIO_CH_LFE];
+        const float a = (float)x[AUDIO_CH_FL] + mid + k * ((float)x[AUDIO_CH_SL] + (float)x[AUDIO_CH_BL] + (float)x[AUDIO_CH_TFL]) +
+                        0.5f * (float)x[AUDIO_CH_TBL];
+        const float b = (float)x[AUDIO_CH_FR] + mid + k * ((float)x[AUDIO_CH_SR] + (float)x[AUDIO_CH_BR] + (float)x[AUDIO_CH_TFR]) +
+                        0.5f * (float)x[AUDIO_CH_TBR];
+        m += dm;
+        g += dg;
+        l[n] += m * (a * g - l[n]);
+        r[n] += m * (b * g - r[n]);
+    }
+}
+
+// 完全切到 BYPASS 之後：不執行卷積、殘響與任何濾波器，只剩降混、音量與固定的延遲
+static DSP_HOT void process_bypass(const int32_t in[][AUDIO_IN_CHANNELS], float *l, float *r, uint32_t mp, float volume)
+{
+    if (!s_resting) {
+        s_resting = true;
+        reset_history();                                // 切回時從靜音開始，不會放出很久以前的殘響
+    }
+    // 演算法設定仍可更改：濾波器照常更新，只是不需淡化
+    uint32_t state = atomic_load_explicit(&s_ir_state, memory_order_acquire);
+    if (state == IR_COPIED) {
+        state = swap_finish(mp);
+    }
+    if (state == IR_READY) {
+        fc_view_t next[HRTF_DIR_CHANNELS];
+        const uint32_t fade = swap_begin(next);
+        swap_commit(next, fade);
+    }
+
+    float pk[AUDIO_IN_CHANNELS] = {0};
+    for (uint32_t n = 0; n < B; n++) {
+        for (uint32_t c = 0; c < AUDIO_IN_CHANNELS; c++) {
+            pk[c] = fmaxf(pk[c], fabsf((float)in[n][c]));
+        }
+    }
+    for (uint32_t c = 0; c < AUDIO_IN_CHANNELS; c++) {
+        note_peak(c, pk[c] * (1.0f / 2147483648.0f));
+    }
+    const float g = HEADROOM * volume;
+    memset(l, 0, B * sizeof(float));
+    memset(r, 0, B * sizeof(float));
+    downmix(in, l, r, 1.0f, 1.0f, s_g_out, g);
+    s_g_out = g;
+    limiter(l, r, false);
+    write_scope(l, r, volume);
+}
+
+float hrtf_engine_output_gain(void)
+{
+    static float last_db = 0.0f, last = 1.0f;
+    DSP_LOCK(&s_lock);
+    const float db = s_params.volume_db, host = s_host_gain;
+    DSP_UNLOCK(&s_lock);
+    if (db != last_db) {
+        last_db = db;
+        last = (db <= -59.9f) ? 0.0f : db2lin(db);
+    }
+    return last * host;
+}
+
+DSP_HOT void hrtf_engine_note_stereo(const int32_t (*x)[2], uint32_t n, uint32_t decim, float gain)
+{
+    const float scale = 1.0f / 2147483648.0f, avg = scale / (float)decim;
+    uint32_t pos = atomic_load_explicit(&s_scope_pos, memory_order_relaxed);
+    float pk[2] = {0};
+    for (uint32_t i = 0; i < n; i += decim) {
+        float a = 0.0f, b = 0.0f;
+        for (uint32_t k = 0; k < decim; k++) {
+            const float l = (float)x[i + k][0], r = (float)x[i + k][1];
+            pk[0] = fmaxf(pk[0], fabsf(l));
+            pk[1] = fmaxf(pk[1], fabsf(r));
+            a += l;
+            b += r;
+        }
+        if (s_scope) {
+            float *const d = s_scope[pos++ & (SCOPE_FRAMES - 1U)];
+            d[0] = a * avg;
+            d[1] = b * avg;
+        }
+    }
+    atomic_store_explicit(&s_scope_pos, pos, memory_order_release);
+    for (uint32_t c = 0; c < 2U; c++) {
+        note_peak(c, pk[c] * scale);
+        raise_to(&s_pk_out[c], pk[c] * scale * gain);
+    }
+}
+
 DSP_HOT void hrtf_engine_process(const int32_t in[][AUDIO_IN_CHANNELS], float *out_l, float *out_r)
 {
     hrtf_params_t p;
@@ -593,7 +819,6 @@ DSP_HOT void hrtf_engine_process(const int32_t in[][AUDIO_IN_CHANNELS], float *o
     host = s_host_gain;
     DSP_UNLOCK(&s_lock);
 
-    // 1. 解交錯、輸入峰值、每聲道增益 (區塊內線性斜坡，拖動滑桿無階梯雜音)
     const float scale = 1.0f / 2147483648.0f;
     static float s_last_c = 1000.0f, s_last_s, s_last_l, s_last_v, s_gc, s_gs, s_gl, s_gv;
     if (p.center_db != s_last_c || p.surround_db != s_last_s || p.lfe_db != s_last_l || p.volume_db != s_last_v) {
@@ -606,6 +831,15 @@ DSP_HOT void hrtf_engine_process(const int32_t in[][AUDIO_IN_CHANNELS], float *o
         s_gl = db2lin(p.lfe_db);
         s_gv = (p.volume_db <= -59.9f) ? 0.0f : db2lin(p.volume_db);
     }
+    const float volume = s_gv * host;
+    const uint32_t mp = atomic_load_explicit(&s_max_parts, memory_order_relaxed);
+    if (p.bypass && s_bypass_mix == 1.0f) {
+        process_bypass(in, out_l, out_r, mp, volume);
+        return;
+    }
+    s_resting = false;
+
+    // 1. 解交錯、輸入峰值、每聲道增益 (區塊內線性斜坡，拖動滑桿無階梯雜音)
     const float tgt[HRTF_DIR_CHANNELS] = { 1.0f, 1.0f, s_gc, s_gs, s_gs, s_gs, s_gs, 1.0f, 1.0f, s_gs, s_gs };
     const bool top = p.layout == HRTF_LAYOUT_714 || has_top(s_n_src);       // 換組期間也要更新，否則會重複播放舊資料
     const uint32_t n_in = top ? HRTF_DIR_CHANNELS : EAR;
@@ -640,49 +874,18 @@ DSP_HOT void hrtf_engine_process(const int32_t in[][AUDIO_IN_CHANNELS], float *o
     }
 
     // 3. 左右喇叭合成的中間聲音：修正音色 (各 Profile 的修正量由資料指定，多數為 0)
-    center_eq_process(s_in[0], s_in[1], !p.bypass);
+    center_eq_process(s_in[0], s_in[1]);
 
-    // 4. 雙耳渲染 (bypass 時延遲線仍持續更新，切回時沒有暫態)
-    const uint32_t mp = atomic_load_explicit(&s_max_parts, memory_order_relaxed);
+    // 4. 雙耳渲染
     uint32_t state = atomic_load_explicit(&s_ir_state, memory_order_acquire);
     if (state == IR_COPIED) {
-        const uint32_t c = s_swap_pos;
-        s_view[c] = view_in(s_live, c);
-        if (c >= TOP_SLOT0) {
-            s_view[c + EAR - TOP_SLOT0] = view_in(s_live, c + EAR - TOP_SLOT0);
-        }
-        state = IR_READY;
-        if (++s_swap_pos >= (s_n_src < EAR ? s_n_src : EAR)) {
-            s_swap_pos = 0;
-            s_n_src = s_info.n_src;                     // 7.1 -> 5.1：停用多餘聲道
-            fc_set_sources(s_n_src);
-            atomic_store_explicit(&s_active_taps, (mp < s_info.parts ? mp : s_info.parts) * B, memory_order_relaxed);
-            state = IR_IDLE;
-            atomic_store_explicit(&s_ir_state, IR_IDLE, memory_order_release);
-        }
+        state = swap_finish(mp);
     }
     if (state == IR_READY) {
-        const uint32_t c = s_swap_pos;
-        if (c == 0U) {
-            if (s_info.n_src > s_n_src) {
-                s_n_src = s_info.n_src;
-                fc_set_sources(s_n_src);
-            }
-            apply_info();
-        }
         fc_view_t next[HRTF_DIR_CHANNELS];
-        uint32_t fade = 1U << c;
-        next[c] = view_in(s_stage, c);
-        if (has_top(s_n_src) && c >= TOP_SLOT0) {       // 同一位置的天花板聲道一起換
-            const uint32_t t = c + EAR - TOP_SLOT0;
-            next[t] = view_in(s_stage, t);
-            fade |= 1U << t;
-        }
+        const uint32_t fade = swap_begin(next);
         fc_process(s_view, next, fade, mp, (const float (*)[B])s_in, out_l, out_r);
-        for (uint32_t k = c; k < HRTF_DIR_CHANNELS; k++) {
-            if ((fade >> k) & 1U) s_view[k] = next[k];
-        }
-        atomic_store_explicit(&s_ir_state, IR_STAGED, memory_order_release);
+        swap_commit(next, fade);
     } else {
         fc_process(s_view, NULL, 0U, mp, (const float (*)[B])s_in, out_l, out_r);
     }
@@ -726,25 +929,7 @@ DSP_HOT void hrtf_engine_process(const int32_t in[][AUDIO_IN_CHANNELS], float *o
         s_g_width = p.width;
     }
 
-    // 6. Bypass：ITU-R BS.775 平面降混 (天花板聲道以 -3 dB 併入同側的前 / 後聲道)，切換時於約 20 ms 內交叉淡化
-    const float byp_t = p.bypass ? 1.0f : 0.0f;
-    if (byp_t != 0.0f || s_bypass_mix != 0.0f) {
-        const float k = 0.70710678f;
-        float m = s_bypass_mix;
-        const float dm = clampf(byp_t - m, -0.125f, 0.125f) / (float)B;
-        for (uint32_t n = 0; n < B; n++) {
-            const float bl = s_in[0][n] + k * (s_in[2][n] + s_in[3][n] + s_in[5][n]);
-            const float br = s_in[1][n] + k * (s_in[2][n] + s_in[4][n] + s_in[6][n]);
-            const float tl = top ? k * s_in[EAR][n] + 0.5f * s_in[EAR + 2U][n] : 0.0f;
-            const float tr = top ? k * s_in[EAR + 1U][n] + 0.5f * s_in[EAR + 3U][n] : 0.0f;
-            m += dm;
-            out_l[n] += m * (bl + tl - out_l[n]);
-            out_r[n] += m * (br + tr - out_r[n]);
-        }
-        s_bypass_mix = (fabsf(byp_t - m) < 1.0e-3f) ? byp_t : m;
-    }
-
-    // 7. 加入 LFE、音調、音量
+    // 6. 加入 LFE、音調、音量
     if (p.bass_db != s_bass_db) {
         s_bass_db = p.bass_db;
         s_bass_c = design_shelf(110.0f, (float)s_dsp_fs, s_bass_db, false);
@@ -753,7 +938,7 @@ DSP_HOT void hrtf_engine_process(const int32_t in[][AUDIO_IN_CHANNELS], float *o
         s_treb_db = p.treble_db;
         s_treb_c = design_shelf(6000.0f, (float)s_dsp_fs, s_treb_db, true);
     }
-    const float gt = HEADROOM * s_gv * host, dg = (gt - s_g_out) / (float)B;
+    const float g0 = s_g_out, gt = HEADROOM * volume, dg = (gt - s_g_out) / (float)B;
     float g = s_g_out;
     for (uint32_t n = 0; n < B; n++) {
         g += dg;
@@ -764,22 +949,16 @@ DSP_HOT void hrtf_engine_process(const int32_t in[][AUDIO_IN_CHANNELS], float *o
     tone(&s_bass_c, s_bass_z, p.bass_db, &s_bass_run, out_l, out_r);
     tone(&s_treb_c, s_treb_z, p.treble_db, &s_treb_run, out_l, out_r);
 
-    limiter(out_l, out_r);
-
-    // 8. 留一份給視覺化：除去音量，小音量時圖形仍看得清楚 (限幅器有前視延遲，取最近三個區塊的最大音量)
-    if (s_scope) {
-        static float v1, v2;
-        const float v0 = s_gv * host, vm = fmaxf(v0, fmaxf(v1, v2)), inv = (vm > 1.0e-3f) ? 1.0f / vm : 0.0f;
-        v2 = v1;
-        v1 = v0;
-        const uint32_t pos = atomic_load_explicit(&s_scope_pos, memory_order_relaxed);
-        float (*dst)[2] = s_scope + (pos & (SCOPE_FRAMES - 1U));    // 區塊長度整除環形長度，不會跨越結尾
-        for (uint32_t n = 0; n < B; n++) {
-            dst[n][0] = out_l[n] * inv;
-            dst[n][1] = out_r[n] * inv;
-        }
-        atomic_store_explicit(&s_scope_pos, pos + B, memory_order_release);
+    // 7. 開關 BYPASS：約 20 ms 內交叉淡化，之後由 process_bypass() 接手
+    if (p.bypass || s_bypass_mix != 0.0f) {
+        const float byp_t = p.bypass ? 1.0f : 0.0f, m0 = s_bypass_mix;
+        const float m1 = m0 + clampf(byp_t - m0, -0.125f, 0.125f);      // 0.125 的倍數，剛好到達 0 或 1
+        downmix(in, out_l, out_r, m0, m1, g0, gt);
+        s_bypass_mix = m1;
     }
+
+    limiter(out_l, out_r, true);
+    write_scope(out_l, out_r, volume);
 }
 
 void hrtf_engine_read_scope(float (*dst)[2], uint32_t n)
@@ -810,5 +989,7 @@ void hrtf_engine_read_meters(hrtf_meters_t *m)
         m->out_peak[c] = atomic_exchange_explicit(&s_pk_out[c], 0.0f, memory_order_relaxed);
     }
     m->limiter_db = 20.0f * log10f(fmaxf(atomic_exchange_explicit(&s_lim_min, 1.0f, memory_order_relaxed), 1e-3f));
-    m->active_taps = atomic_load_explicit(&s_active_taps, memory_order_relaxed);
+    hrtf_params_t p;
+    hrtf_engine_get_params(&p);
+    m->active_taps = (p.bypass || p.layout == HRTF_LAYOUT_STEREO) ? 0U : atomic_load_explicit(&s_active_taps, memory_order_relaxed);
 }

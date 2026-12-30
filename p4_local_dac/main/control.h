@@ -11,3 +11,5 @@ void control_get_ui_prefs(uint8_t *lang, uint8_t *theme, uint8_t *vis, uint8_t *
 void control_set_ui_prefs(uint8_t lang, uint8_t theme, uint8_t vis, uint8_t rot);
 uint8_t control_get_brightness(void);           // 背光百分比，同樣延後寫入
 void    control_set_brightness(uint8_t pct);
+uint8_t control_get_output_rate(void);          // 輸出取樣率：0 = 自動 (與來源相同)，其餘為 rc_rates[] 的編號加 1
+void    control_set_output_rate(uint8_t i);

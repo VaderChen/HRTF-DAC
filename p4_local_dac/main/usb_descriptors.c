@@ -9,9 +9,11 @@
 #define USB_PID_51                  0x4052
 #define USB_PID_71                  0x4053
 #define USB_PID_714                 0x4054
+#define USB_PID_STEREO              0x4055
 
 enum { ITF_AC = 0, ITF_AS, ITF_CDC, ITF_CDC_DATA, ITF_HID, ITF_TOTAL };
 #define EP_AUDIO_OUT                0x01
+#define EP_AUDIO_FB                 0x81        // 時脈回授
 #define EP_CDC_NOTIF                0x82
 #define EP_CDC_OUT                  0x03
 #define EP_CDC_IN                   0x83
@@ -23,6 +25,7 @@ enum { ITF_AC = 0, ITF_AS, ITF_CDC, ITF_CDC_DATA, ITF_HID, ITF_TOTAL };
 #define UAC_MASK_51                 0x0000003FUL
 #define UAC_MASK_71                 0x0000063FUL
 #define UAC_MASK_714                0x0002D63FUL
+#define UAC_MASK_STEREO             0x00000003UL
 
 uint16_t g_uac_desc_len;
 
@@ -36,7 +39,7 @@ static tusb_desc_device_t s_device = {
     .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
     .idVendor           = USB_VID,
     .idProduct          = USB_PID_51,
-    .bcdDevice          = 0x0111,       // 描述符有變更時遞增，讓電腦重新讀取
+    .bcdDevice          = 0x0112,       // 描述符有變更時遞增，讓電腦重新讀取
     .iManufacturer      = 1,
     .iProduct           = 2,
     .iSerialNumber      = 3,
@@ -81,22 +84,39 @@ const uint8_t *tud_hid_descriptor_report_cb(uint8_t instance)
 #define FU_HEAD(ch, master) \
     FU_LEN(ch), TUSB_DESC_CS_INTERFACE, AUDIO_CS_AC_INTERFACE_FEATURE_UNIT, UAC_ENTITY_FEATURE, UAC_ENTITY_INPUT, U32_TO_U8S_LE(master)
 #define ZERO4               U32_TO_U8S_LE(0UL)
+#define FU_CHANNELS_2       ZERO4, ZERO4, 0x00
 #define FU_CHANNELS_6       ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, 0x00
 #define FU_CHANNELS_8       ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, 0x00
 #define FU_CHANNELS_12      ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, ZERO4, 0x00
 
 #define AC_ENTITIES_LEN(ch) (TUD_AUDIO_DESC_CLK_SRC_LEN + TUD_AUDIO_DESC_INPUT_TERM_LEN + FU_LEN(ch) + TUD_AUDIO_DESC_OUTPUT_TERM_LEN)
-#define UAC_LEN(ch) \
+#define ALT_LEN \
+    (TUD_AUDIO_DESC_STD_AS_INT_LEN + TUD_AUDIO_DESC_CS_AS_INT_LEN + TUD_AUDIO_DESC_TYPE_I_FORMAT_LEN + \
+     TUD_AUDIO_DESC_STD_AS_ISO_EP_LEN + TUD_AUDIO_DESC_CS_AS_ISO_EP_LEN + TUD_AUDIO_DESC_STD_AS_ISO_FB_EP_LEN)
+#define UAC_LEN(ch, alts) \
     (TUD_AUDIO_DESC_IAD_LEN + TUD_AUDIO_DESC_STD_AC_LEN + TUD_AUDIO_DESC_CS_AC_LEN + AC_ENTITIES_LEN(ch) + TUD_AUDIO_DESC_STD_AC_INT_EP_LEN + \
-     2 * TUD_AUDIO_DESC_STD_AS_INT_LEN + TUD_AUDIO_DESC_CS_AS_INT_LEN + TUD_AUDIO_DESC_TYPE_I_FORMAT_LEN + \
-     TUD_AUDIO_DESC_STD_AS_ISO_EP_LEN + TUD_AUDIO_DESC_CS_AS_ISO_EP_LEN)
-#define HS_CONFIG_LEN(ch)   (TUD_CONFIG_DESC_LEN + UAC_LEN(ch) + TUD_CDC_DESC_LEN + TUD_HID_DESC_LEN)
+     TUD_AUDIO_DESC_STD_AS_INT_LEN + (alts) * ALT_LEN)
+#define HS_CONFIG_LEN(ch, alts) (TUD_CONFIG_DESC_LEN + UAC_LEN(ch, alts) + TUD_CDC_DESC_LEN + TUD_HID_DESC_LEN)
 #define FS_CONFIG_LEN       (TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN)
 
 // 時脈為可程式：主機可讀寫取樣率、可讀時脈有效狀態。
 // 端點 bInterval 必須為 1 (125 us)：DWC2 驅動固定以相反奇偶微幀排程，間隔 2 以上會漏收封包。
-#define HS_CONFIG(ch, mask, fu_channels) { \
-    TUD_CONFIG_DESCRIPTOR(1, ITF_TOTAL, 0, HS_CONFIG_LEN(ch), 0x00, 500), \
+// 非同步 (ASYNC)：以板子的 I2S 時脈為準，每 1 ms 經由回授端點告訴電腦傳送的速度，聲音不必重取樣。
+// 每個 ALT 是一種位元深度，電腦會列成不同的格式
+#define ALT(alt, ch, mask, bits, ep_size) \
+    TUD_AUDIO_DESC_STD_AS_INT(ITF_AS, alt, 2, 0x00), \
+    TUD_AUDIO_DESC_CS_AS_INT(UAC_ENTITY_INPUT, AUDIO_CTRL_NONE, AUDIO_FORMAT_TYPE_I, AUDIO_DATA_FORMAT_TYPE_I_PCM, \
+                             ch, mask, 0x00), \
+    TUD_AUDIO_DESC_TYPE_I_FORMAT(UAC_BYTES_PER_SAMPLE, bits), \
+    TUD_AUDIO_DESC_STD_AS_ISO_EP(EP_AUDIO_OUT, \
+                                 (uint8_t)(TUSB_XFER_ISOCHRONOUS | TUSB_ISO_EP_ATT_ASYNCHRONOUS | TUSB_ISO_EP_ATT_DATA), \
+                                 ep_size, 1), \
+    TUD_AUDIO_DESC_CS_AS_ISO_EP(AUDIO_CS_AS_ISO_DATA_EP_ATT_NON_MAX_PACKETS_OK, AUDIO_CTRL_NONE, \
+                                AUDIO_CS_AS_ISO_DATA_EP_LOCK_DELAY_UNIT_UNDEFINED, 0x0000), \
+    TUD_AUDIO_DESC_STD_AS_ISO_FB_EP(EP_AUDIO_FB, 4, 4)
+
+#define HS_CONFIG(ch, mask, fu_channels, alts, ...) { \
+    TUD_CONFIG_DESCRIPTOR(1, ITF_TOTAL, 0, HS_CONFIG_LEN(ch, alts), 0x00, 500), \
     TUD_AUDIO_DESC_IAD(ITF_AC, 2, 0x00), \
     TUD_AUDIO_DESC_STD_AC(ITF_AC, 1, 4), \
     TUD_AUDIO_DESC_CS_AC(0x0200, AUDIO_FUNC_DESKTOP_SPEAKER, AC_ENTITIES_LEN(ch), AUDIO_CS_AS_INTERFACE_CTRL_LATENCY_POS), \
@@ -111,25 +131,20 @@ const uint8_t *tud_hid_descriptor_report_cb(uint8_t instance)
                                UAC_ENTITY_FEATURE, UAC_ENTITY_CLOCK, 0x0000, 0x00), \
     TUD_AUDIO_DESC_STD_AC_INT_EP(EP_AUDIO_INT, 7), \
     TUD_AUDIO_DESC_STD_AS_INT(ITF_AS, 0, 0, 0x00), \
-    TUD_AUDIO_DESC_STD_AS_INT(ITF_AS, 1, 1, 0x00), \
-    TUD_AUDIO_DESC_CS_AS_INT(UAC_ENTITY_INPUT, AUDIO_CTRL_NONE, AUDIO_FORMAT_TYPE_I, AUDIO_DATA_FORMAT_TYPE_I_PCM, \
-                             ch, mask, 0x00), \
-    TUD_AUDIO_DESC_TYPE_I_FORMAT(UAC_BYTES_PER_SAMPLE, UAC_BITS), \
-    TUD_AUDIO_DESC_STD_AS_ISO_EP(EP_AUDIO_OUT, \
-                                 (uint8_t)(TUSB_XFER_ISOCHRONOUS | TUSB_ISO_EP_ATT_ADAPTIVE | TUSB_ISO_EP_ATT_DATA), \
-                                 UAC_EP_SIZE(ch), 1), \
-    TUD_AUDIO_DESC_CS_AS_ISO_EP(AUDIO_CS_AS_ISO_DATA_EP_ATT_NON_MAX_PACKETS_OK, AUDIO_CTRL_NONE, \
-                                AUDIO_CS_AS_ISO_DATA_EP_LOCK_DELAY_UNIT_UNDEFINED, 0x0000), \
+    __VA_ARGS__, \
     TUD_CDC_DESCRIPTOR(ITF_CDC, 5, EP_CDC_NOTIF, 8, EP_CDC_OUT, EP_CDC_IN, 512), \
     TUD_HID_DESCRIPTOR(ITF_HID, 6, HID_ITF_PROTOCOL_NONE, sizeof(s_hid_report), EP_HID, CFG_TUD_HID_EP_BUFSIZE, 7), \
 }
 
-static const uint8_t s_config_51[] = HS_CONFIG(6, UAC_MASK_51, FU_CHANNELS_6);
-static const uint8_t s_config_71[] = HS_CONFIG(8, UAC_MASK_71, FU_CHANNELS_8);
-static const uint8_t s_config_714[] = HS_CONFIG(12, UAC_MASK_714, FU_CHANNELS_12);
-_Static_assert(sizeof(s_config_51) == HS_CONFIG_LEN(6), "5.1 configuration descriptor length");
-_Static_assert(sizeof(s_config_71) == HS_CONFIG_LEN(8), "7.1 configuration descriptor length");
-_Static_assert(sizeof(s_config_714) == HS_CONFIG_LEN(12), "7.1.4 configuration descriptor length");
+static const uint8_t s_config_51[] = HS_CONFIG(6, UAC_MASK_51, FU_CHANNELS_6, 1, ALT(1, 6, UAC_MASK_51, 24, UAC_EP_SIZE_MULTI(6)));
+static const uint8_t s_config_71[] = HS_CONFIG(8, UAC_MASK_71, FU_CHANNELS_8, 1, ALT(1, 8, UAC_MASK_71, 24, UAC_EP_SIZE_MULTI(8)));
+static const uint8_t s_config_714[] = HS_CONFIG(12, UAC_MASK_714, FU_CHANNELS_12, 1, ALT(1, 12, UAC_MASK_714, 24, UAC_EP_SIZE_MULTI(12)));
+static const uint8_t s_config_stereo[] = HS_CONFIG(2, UAC_MASK_STEREO, FU_CHANNELS_2, 2, ALT(1, 2, UAC_MASK_STEREO, 24, UAC_EP_SIZE_STEREO),
+                                                   ALT(2, 2, UAC_MASK_STEREO, 32, UAC_EP_SIZE_STEREO));
+_Static_assert(sizeof(s_config_51) == HS_CONFIG_LEN(6, 1), "5.1 configuration descriptor length");
+_Static_assert(sizeof(s_config_71) == HS_CONFIG_LEN(8, 1), "7.1 configuration descriptor length");
+_Static_assert(sizeof(s_config_714) == HS_CONFIG_LEN(12, 1), "7.1.4 configuration descriptor length");
+_Static_assert(sizeof(s_config_stereo) == HS_CONFIG_LEN(2, 2), "stereo configuration descriptor length");
 
 typedef struct {
     const uint8_t *config;
@@ -138,9 +153,10 @@ typedef struct {
 } layout_desc_t;
 
 static const layout_desc_t s_layouts[HRTF_LAYOUT_USB_COUNT] = {
-    [HRTF_LAYOUT_51]  = { s_config_51,  UAC_LEN(6),  USB_PID_51,  "ESP32-P4 5.1 HRTF" },
-    [HRTF_LAYOUT_71]  = { s_config_71,  UAC_LEN(8),  USB_PID_71,  "ESP32-P4 7.1 HRTF" },
-    [HRTF_LAYOUT_714] = { s_config_714, UAC_LEN(12), USB_PID_714, "ESP32-P4 7.1.4 HRTF" },
+    [HRTF_LAYOUT_51]  = { s_config_51,  UAC_LEN(6, 1),  USB_PID_51,  "ESP32-P4 5.1 HRTF" },
+    [HRTF_LAYOUT_71]  = { s_config_71,  UAC_LEN(8, 1),  USB_PID_71,  "ESP32-P4 7.1 HRTF" },
+    [HRTF_LAYOUT_714] = { s_config_714, UAC_LEN(12, 1), USB_PID_714, "ESP32-P4 7.1.4 HRTF" },
+    [HRTF_LAYOUT_STEREO] = { s_config_stereo, UAC_LEN(2, 2), USB_PID_STEREO, "ESP32-P4 Stereo" },
 };
 static const layout_desc_t *s_cur = &s_layouts[HRTF_LAYOUT_51];
 
@@ -175,7 +191,7 @@ const uint8_t *tud_descriptor_configuration_cb(uint8_t index)
 const uint8_t *tud_descriptor_other_speed_configuration_cb(uint8_t index)
 {
     (void)index;
-    static uint8_t buf[sizeof(s_config_714)];
+    static uint8_t buf[sizeof(s_config_714) > sizeof(s_config_stereo) ? sizeof(s_config_714) : sizeof(s_config_stereo)];
     const uint8_t *d = config_desc(tud_speed_get() != TUSB_SPEED_HIGH);
     memcpy(buf, d, tu_u16(d[3], d[2]));
     buf[1] = TUSB_DESC_OTHER_SPEED_CONFIG;

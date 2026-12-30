@@ -9,17 +9,18 @@ ESP32-P4 版 (p4_local_dac) 雙耳房間脈衝響應 (BRIR) 資料產生器
 與 S3 版 (generate_hrir_profiles.py) 的差異：
   1. 直達音拆成「最小相位 HRIR + 每耳到達時間 (TOA)」，由裝置端重組，因此可即時調整頭圍 (ITD 縮放)。
   2. 擴散場均衡以真正的球面立體角加權 (每個仰角環除以該環的方位角數量)。
-  3. 低頻 (<200 Hz) 直接以物理極限 0 dB 取代喇叭滾降區，不再需要執行期 IIR 低頻擱架。
+  3. 低頻 (<200 Hz) 直接以物理極限 0 dB 取代喇叭滾降區，不再需要執行期 IIR 低頻擱架。擴散場均衡以全頻段 0 dB 為基準，
+     因此低頻與中頻等量；19 kHz 以上量測資料不可用，維持 19 kHz 的數值。
   4. 可選的音色校正：左右耳套用同一條增益曲線，保留 ILD / ITD，只壓低整體頻譜染色。
   5. 另外收錄 S3 版的三種 224-tap 算法 (直達音濾波)，與 P4 版 Profile 共用房間模型，供實機切換比較。
-  6. 早期反射由鏡像聲源法計算，每一道反射都用「它自己入射方向」的 KEMAR 實測 HRTF 濾波。
+  6. 早期反射由鏡像聲源法計算，每一道反射都用「它自己入射方向」的 KEMAR 實測 HRTF 濾波，再逐聲道修正反射與直達音相加的染色。
   7. 天花板聲道 (7.1.4) 有自己的直達音與前 10.7 ms 的反射。
   8. Over-Ear (耳罩式耳機專用)：聲音會再經過聆聽者自己的耳廓，因此不直接使用 KEMAR 的耳廓細節，並另存一組早期反射
        - 以「正前方」為基準：前方音色維持平坦，側、後、高處只加上「與正前方的頻譜差異」，分得出前後與高低
        - 反射只留 ITD 與平滑的 ILD
        - 前方直達音在 7 kHz 做凹陷 (這個頻帶愈強，聲音聽起來愈高)
-       - 反射改為 200 Hz 高通、部分散射、逐聲道修正染色，直達 / 殘響比與殘響時間重新設定
-       - 左右喇叭合成的中間聲音另作音色修正 (執行期 center_eq.c，這裡只計算參數)
+       - 反射改為 200 Hz 高通、部分散射，直達 / 殘響比與殘響時間重新設定
+  9. 左右喇叭合成的中間聲音另作音色修正 (執行期 center_eq.c，這裡只計算參數)，S3 的三種算法除外。
 
 用法:
   python3 tools/generate_brir_p4.py --kemar-dir <full 解壓目錄> --out p4_local_dac/main/brir_data.bin
@@ -42,6 +43,7 @@ N_FFT = 8192
 DIRECT_TAPS = 384           # 直達音最小相位 HRIR 長度
 ER_TAPS = 1536              # 早期反射長度 (12 x 128 樣本分割)
 BFP_BLOCK = 16          # 區塊浮點每個區塊的取樣數 (見 brir_data.h)
+HF_HOLD = 19000.0           # KEMAR 量測資料可用的最高頻率
 DIRECT_PREDELAY = 32.0      # 直達音基準延遲 (樣本)，需大於分數延遲濾波器半長 + 最大提前量
 
 # 聲道順序與引擎一致 (方位角順時針為正 = 右方)。5.1 使用前 5 個；7.1 以側環繞 / 後環繞取代 SL、SR
@@ -67,10 +69,12 @@ OVER_EAR_CEILING = (0.38, 0.24)
 TOPS = [("TFL", -45.0, 0.3), ("TFR", 45.0, 0.3), ("TBL", -135.0, 0.3), ("TBR", 135.0, 0.3)]
 TOP_EL = 40.0
 TOP_ER_TAPS = 512
+ER_SHAPE, TOP_ER_SHAPE = (ER_TAPS, 384), (TOP_ER_TAPS, 128)      # (長度, 結尾淡出)，單位為輸出樣本
 
 OVER_EAR_DIP = (7000.0, 3.0, -6.0)      # 前方三聲道直達音的凹陷：頻率、Q、dB
 OVER_EAR_ER_HP = 200.0                  # 反射與殘響的高通
-OVER_EAR_FC_ER = 1.43                   # 執行期中央聲道的反射固定乘以 0.7，這裡補回：太乾的正前方聲音會縮回頭內
+FC_ER_GAIN = 0.7                        # 執行期中央聲道的反射固定乘以這個倍率
+OVER_EAR_FC_ER = 1 / FC_ER_GAIN         # 這裡補回：太乾的正前方聲音會縮回頭內
 # 房間：(RT60, 反射 / 直達 dB, 晚期殘響 / 直達 dB)，五個聲道的平均能量比
 # 文獻：正前方聲音的直達 / 殘響比到 11 dB 左右就不再明確位於頭外；人聲偏好較乾
 OVER_EAR_ROOMS = {"Studio": (0.25, -9.5, -14.0), "Cinema": (0.32, -7.5, -10.5), "Hall": (0.90, -6.5, -7.0)}
@@ -82,14 +86,15 @@ S3_LEAD = 8                 # 時間對齊後保留的前置樣本 (S3 濾波器
 # S3 執行期的低頻擱架 (alpha, boost)，直接併入濾波器
 S3_SHELF = {0: (0.0204, 1.10), 1: (0.0204, 1.10)}
 
+# level = (反射 / 直達, 晚期殘響 / 直達) dB，五個聲道平均
 # 房間：尺寸 (寬x, 深y, 高z)、聆聽者位置、喇叭距離、六個表面的 (低頻, 高頻) 反射係數、RT60
 # 聆聽者略為偏離中軸，避免左右完全對稱造成中置聲道雙耳訊號相同 (頭內效應)
 ROOMS = [
-    dict(name="Studio", size=(4.8, 6.0, 2.8), ear=(2.28, 2.45, 1.2), dist=2.0, rt60=0.20,
+    dict(name="Studio", size=(4.8, 6.0, 2.8), ear=(2.28, 2.45, 1.2), dist=2.0, rt60=0.20, level=(-8.6, -24.8),
          walls=dict(x0=(0.74, 0.55), x1=(0.76, 0.57), y0=(0.70, 0.45), y1=(0.72, 0.52), z0=(0.68, 0.38), z1=(0.66, 0.42))),
-    dict(name="Cinema", size=(6.2, 8.4, 3.1), ear=(2.92, 3.40, 1.2), dist=2.9, rt60=0.36,
+    dict(name="Cinema", size=(6.2, 8.4, 3.1), ear=(2.92, 3.40, 1.2), dist=2.9, rt60=0.36, level=(-4.7, -15.3),
          walls=dict(x0=(0.84, 0.68), x1=(0.82, 0.66), y0=(0.78, 0.58), y1=(0.82, 0.64), z0=(0.70, 0.42), z1=(0.74, 0.54))),
-    dict(name="Hall", size=(13.0, 19.0, 7.5), ear=(6.20, 8.00, 1.3), dist=4.5, rt60=1.00,
+    dict(name="Hall", size=(13.0, 19.0, 7.5), ear=(6.20, 8.00, 1.3), dist=4.5, rt60=1.00, level=(-7.3, -14.3),
          walls=dict(x0=(0.90, 0.80), x1=(0.90, 0.80), y0=(0.88, 0.76), y1=(0.88, 0.76), z0=(0.80, 0.58), z1=(0.90, 0.80))),
 ]
 
@@ -178,18 +183,21 @@ class HrtfSet:
             wsum += area
             self.grid[el] = dict(az=az, mag=mags, irs=irs)
         df = np.sqrt(smooth_oct(f, acc / wsum, 6.0))
-        df /= np.mean(df[(f >= 400) & (f <= 1200)])
 
-        # 2. 擴散場反濾波：高頻 >14 kHz 正則化，避免放大量測底噪
-        reg = 0.10 + 0.55 * np.clip((f - 14000.0) / 5000.0, 0, 1) ** 2
-        inv = df / (df ** 2 + reg ** 2)
-        inv /= np.mean(inv[(f >= 500) & (f <= 1000)])
+        # 2. 擴散場反濾波：所有方向的平均能量在每個頻率都是 0 dB，因此低頻可以直接接到 0 dB。
+        #    量測資料到 HF_HOLD 仍有約 30 dB 訊噪比；以上為取樣濾波器的衰減區，改為維持 HF_HOLD 的數值
+        inv = 1.0 / np.maximum(df, 1e-3)
+        hold = int(np.searchsorted(f, HF_HOLD))
+        hf_w = np.clip((f - 13000.0) / 3000.0, 0, 1)            # 13 kHz 以上逐漸改用 1/3 八度平滑，避免量測雜訊
 
         # 3. 低頻以 0 dB 取代 (頭部遠小於波長，實測值只反映喇叭滾降)
         self.lf_w = np.clip((np.log2(np.maximum(f, 1.0)) - math.log2(120.0)) / math.log2(300.0 / 120.0), 0, 1)
         self.lf_w = 0.5 - 0.5 * np.cos(np.pi * self.lf_w)
         for el, g in self.grid.items():
             mag = g["mag"] * inv
+            fine = np.array([np.sqrt(smooth_oct(f, m ** 2, 3.0)) for m in mag])
+            mag = np.exp((1 - hf_w) * np.log(np.maximum(mag, 1e-5)) + hf_w * np.log(np.maximum(fine, 1e-5)))
+            mag[:, hold:] = mag[:, hold:hold + 1]
             g["eq"] = np.exp(self.lf_w * np.log(np.maximum(mag, 1e-5)))
             toa = []
             for h, m in zip(g["irs"], g["mag"]):
@@ -321,10 +329,9 @@ def build_direct(hs, alpha: float, taps: int = DIRECT_TAPS, channels=CHANNELS, e
     for c, (_, az, _) in enumerate(channels):
         ml, tl = hs.ear(az, el_deg, "L")
         mr, tr = hs.ear(az, el_deg, "R")
-        # 音色校正：雙耳共用同一增益，ILD / ITD 不變 (低頻與高頻端逐漸停用)
+        # 音色校正：雙耳共用同一增益，ILD / ITD 不變
         e = np.sqrt(smooth_oct(f, 0.5 * (ml ** 2 + mr ** 2), 3.0))
-        w = np.clip((16000.0 - f) / 3000.0, 0, 1)
-        g = np.maximum(e, 0.18) ** (-alpha * w)
+        g = np.maximum(e, 0.5) ** -alpha                        # 凹陷最多補 6 dB：耳廓凹陷是方向線索，不能填平
         if dip and abs(az) <= 30:
             g = g * peak_mag(f, *dip)
         if raw is not None:                     # 最小相位濾波器本身已帶有一部分時間差，扣除後低頻時間差才與實測一致
@@ -566,16 +573,70 @@ def full_spectra(direct, toa, f):
     return np.fft.rfft(direct, N_FFT, axis=-1) * ph
 
 
-def tune_room(er, direct, toa, fs_f, target_db: float):
-    """Over-Ear 的反射：總量調到目標比例，並逐聲道修正 1/3 八度的染色。
-    反射與直達音相加後 T(g) = D + g·C + g²·A，每個頻率找出讓 T 最接近「直達音加上平滑反射量」的 g"""
+def tune_low(d, r, f):
+    """低頻只有少數幾道反射，和直達音反相時整段會凹下去，光調音量補不回來。
+    以 1/6 八度節點上的增益與一條平滑的相位曲線 (兩耳相同) 修正反射，讓 80 ~ 1200 Hz 的總和接近「直達音加上平滑反射量」。
+    d、r：直達音與反射的頻譜 [ear][f]，回傳複數增益 [f]"""
+    n = int(np.searchsorted(f, 1700.0))
+    x = np.log2(np.maximum(f[:n], 1.0))
+    cf = np.log2(80.0) + np.arange(0, 24) / 6                               # 檢查用的 1/3 八度頻帶中心
+    W = (np.abs(x - cf[:, None]) < 1 / 6).astype(float)
+    W /= W.sum(1, keepdims=True)
+    kg, kp = np.log2(70.0) + np.arange(0, 27) / 6, np.log2([60.0, 150.0, 300.0, 550.0, 1100.0])
+    G = np.array([np.interp(x, kg, e) for e in np.eye(len(kg))])
+    G[-1] *= np.clip((np.log2(1650.0) - x) * 6, 0, 1)                       # 1.6 kHz 以上交還給 tune_room
+    Q = np.array([np.interp(x, kp, e) for e in np.eye(len(kp))])[:-1]       # 最後一點固定為 0
+    dl, rl = d[:, :n], r[:, :n]
+    D, A = np.abs(dl) ** 2 @ W.T, np.abs(rl) ** 2 @ W.T
+    wide = np.exp(-0.5 * ((cf - cf[:, None]) / 0.8) ** 2)
+    ratio = lambda a, b: 10 * np.log10(1 + (wide @ a) / (wide @ b))
+    want = np.concatenate([ratio(A.sum(0), D.sum(0)), ratio(A[0], D[0]), ratio(A[1], D[1])])
+    ear_w = np.repeat([1.0, 0.4, 0.4], len(cf))
+
+    def curve(v):
+        return 10 ** (v[:len(kg)] @ G / 20) * np.exp(1j * (v[len(kg):] @ Q))
+
+    def residual(v):
+        T = np.abs(dl + rl * curve(v)) ** 2 @ W.T
+        t = 10 * np.log10(np.concatenate([T.sum(0) / D.sum(0), T[0] / D[0], T[1] / D[1]]))
+        g = v[:len(kg)]
+        return np.concatenate([(t - want) * ear_w, 0.08 * g, 0.12 * np.diff(g), 0.5 * np.maximum(g - 4, 0), 0.15 * np.diff(v[len(kg):])])
+
+    best = None
+    for th in np.linspace(-np.pi, np.pi, 12, endpoint=False):
+        v, lam = np.concatenate([np.zeros(len(kg)), np.full(len(kp) - 1, th)]), 1.0
+        e = residual(v)
+        for _ in range(40):
+            J = np.array([(residual(v + 1e-3 * u) - e) / 1e-3 for u in np.eye(len(v))]).T
+            step = np.linalg.solve(J.T @ J + lam * np.eye(len(v)), -J.T @ e)
+            new = residual(v + step)
+            if new @ new < e @ e:
+                v, e, lam = v + step, new, lam * 0.4
+            else:
+                lam *= 4
+        if best is None or e @ e < best[0]:
+            best = (e @ e, v)
+    out = np.ones(len(f), dtype=complex)
+    out[:n] = curve(best[1])
+    return out
+
+
+def tune_room(er, direct, toa, fs_f, taps: int, n_fade: int, target_db=None, fc_gain: float = 1.0):
+    """反射：總量調到目標比例 (None = 不變)，並逐聲道修正 1/3 八度的染色 (1.6 kHz 以下見 tune_low)。
+    反射與直達音相加後 T(g) = D + g·C + g²·A，每個頻率找出讓 T 最接近「直達音加上平滑反射量」的 g。
+    taps、n_fade：輸出時 (48 kHz) 的長度與淡出，計算時先套用，結果才與實際播放一致"""
     f = fs_f
     d = full_spectra(direct, toa, f)
     n = min(len(er), N_REF)
-    er = er * math.sqrt(10 ** (target_db / 10) * np.sum(direct[:n] ** 2) / np.sum(er[:n] ** 2))
+    if target_db is not None:
+        er = er * math.sqrt(10 ** (target_db / 10) * np.sum(direct[:n] ** 2) / np.sum(er[:n] ** 2))
+    t = np.arange(N_FFT) * RATES[-1] / FS_SRC - (taps - n_fade)
+    fade = np.where(t < n_fade, np.cos(np.pi / 2 * np.clip(t / n_fade, 0, 1)), 0.0)
     out, grid = np.zeros_like(er), 10 ** (np.linspace(-6, 5, 56) / 20)
     for c in range(len(er)):
-        r = np.fft.rfft(er[c], N_FFT, axis=-1)
+        k = fc_gain if len(er) > 4 and c == 2 else 1.0                      # 執行期中央聲道反射的倍率
+        r = k * np.fft.rfft(er[c], N_FFT, axis=-1)
+        low = tune_low(d[c], np.fft.rfft(k * er[c] * fade, N_FFT, axis=-1), f)
         D = smooth_oct(f, (np.abs(d[c]) ** 2).sum(0), 3.0)
         A = smooth_oct(f, (np.abs(r) ** 2).sum(0), 3.0)
         C = smooth_oct(f, 2 * np.real(np.conj(d[c]) * r).sum(0), 3.0)
@@ -583,8 +644,9 @@ def tune_room(er, direct, toa, fs_f, target_db: float):
         T = 10 * np.log10(np.maximum((D + grid[:, None] * C + grid[:, None] ** 2 * A) / D, 1e-3))
         cost = np.abs(T - want) + 0.08 * np.abs(20 * np.log10(grid))[:, None]
         g = np.exp(smooth_oct(f, np.log(grid[np.argmin(cost, axis=0)]) + 10, 4.0) - 10)
-        g = 1 + (g - 1) * np.clip((9000.0 - f) / 3000.0, 0, 1)
-        out[c] = np.fft.irfft(r * g, N_FFT, axis=-1)
+        g = 1 + (g - 1) * np.clip((9000.0 - f) / 3000.0, 0, 1) * np.clip((f - 1200.0) / 400.0, 0, 1)
+        out[c] = np.fft.irfft(r * g * low / k, N_FFT, axis=-1)
+        out[c, :, -N_FFT // 4:] = 0                                         # 相位曲線繞到結尾的少量能量
     return out
 
 
@@ -664,9 +726,14 @@ def main() -> None:
         top_er = build_er(hs, room, (TOP_ER_TAPS - 40) / min(RATES), seed=40 + i, channels=TOPS, el_deg=TOP_EL, **opt)
         if kind == 1:
             rt60, t_er, t_late = OVER_EAR_ROOMS[room["name"]]
-            er = tune_room(er, direct[over], toas[over], hs.freqs, t_er)
-            top_er = tune_room(top_er, top_direct[over], top_toas[over], hs.freqs, t_er)
+            er = tune_room(er, direct[over], toas[over], hs.freqs, *ER_SHAPE, t_er)
+            top_er = tune_room(top_er, top_direct[over], top_toas[over], hs.freqs, *TOP_ER_SHAPE, t_er)
             er[2] *= OVER_EAR_FC_ER
+        else:                                           # 各 Profile 的低頻相同，以 Natural 為準
+            rt60, (t_er, t_late) = room["rt60"], room["level"]
+            k = 10 ** (t_er / 20) / math.sqrt(np.mean([pink_power(x[:, :4096], FS_SRC) for x in er[:N_REF]]))
+            er = tune_room(er * k, direct[0], toas[0], hs.freqs, *ER_SHAPE, fc_gain=FC_ER_GAIN)
+            top_er = tune_room(top_er * k, top_direct[0], top_toas[0], hs.freqs, *TOP_ER_SHAPE)
         e = [pink_power(er[c, :, :4096], FS_SRC) for c in range(len(CHANNELS))]
         print(f"[room {room['name']:7s}] 早期反射 / 直達 (dB): " +
               " ".join(f"{n}={10 * math.log10(v):+.1f}" for (n, *_), v in zip(CHANNELS, e)))
@@ -678,12 +745,11 @@ def main() -> None:
             return float(np.mean([np.sum(er[c, e2, a:b] ** 2) for c in range(N_REF) for e2 in range(2)]) / (t1 - t0))
         d1, d2 = density(0.012, 0.022), density(0.026, 0.036)
         slope = 6.0 * 0.014 / math.log10(d1 / d2) if d1 > d2 else float("inf")
-        rt = rt60 if kind == 1 else room["rt60"]
+        rt = rt60
         rho0 = density(0.016, 0.026) * 10 ** (6.0 * 0.021 / rt)
         tail = 10 ** (-6.0 * 0.028 / rt) * rt / 13.8155                # 28 ms 之後的能量 = rho0 x tail
-        if kind == 1:
-            print(f"    晚期殘響設定與反射銜接差 {t_late - 10 * math.log10(rho0 * tail):+.1f} dB")
-            rho0 = 10 ** (t_late / 10) / tail
+        print(f"    晚期殘響設定與反射銜接差 {t_late - 10 * math.log10(rho0 * tail):+.1f} dB")
+        rho0 = 10 ** (t_late / 10) / tail
         e_er = float(np.mean(e[:N_REF]))
         e_late = rho0 * tail
         room_info.append((rt, rho0, e_er, e_late, OVER_EAR_ER_HP if kind == 1 else 0.0))
@@ -691,7 +757,8 @@ def main() -> None:
 
     center = np.zeros((len(names), 5))
     center[:, 0], center[:, 2], center[:, 3] = 500.0, 2000.0, 1.0       # 增益 0 dB = 停用
-    center[over] = fit_center(direct[over], toas[over], ers[len(ROOMS)], sets["L"].freqs)
+    for i in [*range(len(PROFILES)), over]:                             # S3 算法維持原樣
+        center[i] = fit_center(direct[i], toas[i], ers[er_set[i] * len(ROOMS)], sets["L"].freqs)
 
     coh = sets["L"].diffuse_coherence()
     f = sets["L"].freqs
@@ -717,7 +784,7 @@ def main() -> None:
     for r in range(len(RATES)):
         blob.append(b"".join(key[r] for key in unique))                # [條][taps]
     print(f"直達音 {len(index)} 條，去除重複後 {len(unique)} 條")
-    for group, taps, n_fade in ((ers, ER_TAPS, 384), (top_ers, TOP_ER_TAPS, 128)):     # 先一般聲道，再天花板聲道
+    for group, (taps, n_fade) in ((ers, ER_SHAPE), (top_ers, TOP_ER_SHAPE)):     # 先一般聲道，再天花板聲道
         for fs in RATES:
             rs = []
             for er in group:

@@ -61,7 +61,7 @@ static void feed_task(void *arg)
                 frames[i][AUDIO_CH_FL] = pcm[i][0];
                 frames[i][AUDIO_CH_FR] = pcm[i][1];
             }
-            ring_write(s_ring, &frames[0][0], n);
+            ring_write(s_ring, &frames[0][0], AUDIO_IN_CHANNELS, n);
         }
         atomic_store(&s_streaming, active);
     }

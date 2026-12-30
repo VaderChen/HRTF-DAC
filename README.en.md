@@ -35,7 +35,8 @@ This repository holds two independent firmware versions. Build the one that matc
 | | ESP32-S3 (`std_local_dac`) | ESP32-P4 (`p4_local_dac`) |
 | :--- | :--- | :--- |
 | Board | Arduino Nano ESP32 | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 |
-| USB input | 5.1, 16-bit / 44.1 kHz | 5.1 / 7.1 / 7.1.4 (experimental), switchable, 24-bit / 44.1 and 48 kHz |
+| USB input | 5.1, 16-bit / 44.1 kHz | 5.1 / 7.1 / 7.1.4 (experimental), switchable, 24-bit / 44.1 and 48 kHz; stereo (no HRTF) 24 and 32-bit / 44.1 to 384 kHz |
+| DAC output | Same rate as the input | Same rate as the input, or fixed at 44.1 to 384 kHz |
 | AirPlay | No | Stereo, over the on-board Wi-Fi (not yet verified on hardware; you must supply one Apple interop file yourself, see the P4 README) |
 | HRTF filters | Up to 224 taps, 5 models | 1536 taps (early reflections included), 8 profiles |
 | Display | 128×64 OLED (optional) | 4.3" touchscreen (on board) |
@@ -87,6 +88,7 @@ These menu and landscape images were rendered on a computer with the same UI cod
 │   └── rx_wifi_dac/                    # RX (ESP32/S3): Jitter Buffer + ASRC -> PCM5102A DAC
 └── tools/
     ├── generate_brir_p4.py             # BRIR data generator for the ESP32-P4 version
+    ├── generate_halfband_p4.py         # Sample rate converter filter generator for the ESP32-P4 version
     ├── generate_hrir_profiles.py       # MIT 512-tap Master True DF-EQ / Spherical -> 5-profile 224-tap HRIR generator
     └── kemar_to_header.py              # Legacy single-profile KEMAR WAV converter
 ```

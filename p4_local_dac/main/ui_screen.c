@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "hrtf_engine.h"
+#include "rate_conv.h"
 #include "room_tuning.h"
 #include "ui_decor.h"
 #include "ui_font.h"
@@ -67,7 +68,7 @@ typedef struct {
     int16_t tune_cols, tune_row, tune_top;          // 滑桿的欄數、列距與第一列的位置
     box_t   pref;               // 設定：第一個按鈕
     int16_t pref_dx, pref_dy;   // 下一個按鈕的位移
-    box_t   bright;             // 設定：亮度
+    box_t   bright, rate;       // 設定：亮度、輸出取樣率
 } page_layout_t;
 
 static const page_layout_t s_layouts[2] = {
@@ -78,7 +79,7 @@ static const page_layout_t s_layouts[2] = {
         .volume = { 16, 462, 448, 54 }, .media = { 16, 556, 448, 56 }, .foot = { 16, 628, 448, 44 },
         .room = { 16, 22, 448, 54 }, .tune = { 16, 86, 448, 530 }, .reset = { 16, 626, 448, 46 },
         .tune_cols = 1, .tune_row = 57, .tune_top = 14,
-        .pref = { 16, 0, 448, 84 }, .pref_dx = 0, .pref_dy = 100, .bright = { 16, 300, 448, 84 },
+        .pref = { 16, 0, 448, 84 }, .pref_dx = 0, .pref_dy = 100, .bright = { 16, 300, 448, 84 }, .rate = { 16, 400, 448, 84 },
     },
     {   // 橫式 800x480：導覽列移到標題列，左右兩欄
         .w = 800, .h = 480, .title_y = 17,
@@ -87,11 +88,12 @@ static const page_layout_t s_layouts[2] = {
         .volume = { 480, 204, 304, 54 }, .media = { 480, 294, 304, 50 }, .foot = { 480, 358, 304, 44 },
         .room = { 16, 22, 520, 54 }, .reset = { 552, 22, 232, 54 }, .tune = { 16, 92, 768, 308 },
         .tune_cols = 2, .tune_row = 58, .tune_top = 14,
-        .pref = { 16, 0, 245, 84 }, .pref_dx = 261, .pref_dy = 0, .bright = { 16, 100, 768, 84 },
+        .pref = { 16, 0, 245, 84 }, .pref_dx = 261, .pref_dy = 0, .bright = { 16, 100, 768, 84 }, .rate = { 16, 200, 768, 84 },
     },
 };
 static const page_layout_t *s_pl = &s_layouts[0];
-enum { MODE_BYPASS = HRTF_LAYOUT_USB_COUNT, MODE_AIRPLAY, MODES };      // 模式：USB 的各種格式依 hrtf_layout_t 順序，然後是 BYPASS 與 AirPlay
+enum { MODE_BYPASS = HRTF_LAYOUT_714 + 1, MODE_STEREO, MODE_AIRPLAY, MODES };     // 模式：前三項為多聲道格式，順序同 hrtf_layout_t
+#define RATES       (RC_RATES + 1U)     // 自動，以及各種取樣率
 #define METERS      (AUDIO_IN_CHANNELS + AUDIO_OUT_CHANNELS)
 
 // ---- Tune 頁的滑桿：內部以整數步進，scale 換算為實際值 ----
@@ -117,7 +119,7 @@ static const tune_t s_tune[] = {
 #define TUNES (sizeof(s_tune) / sizeof(s_tune[0]))
 
 enum { PAGE_MAIN = 0, PAGE_TUNE, PAGE_SETTINGS, PAGES };
-static lv_obj_t *s_scr, *s_page[PAGES], *s_nav, *s_status, *s_led, *s_mode, *s_profile, *s_room, *s_vol, *s_vol_lbl, *s_foot, *s_bright_lbl, *s_media[MEDIA_KEYS], *s_media_icon;
+static lv_obj_t *s_scr, *s_page[PAGES], *s_nav, *s_status, *s_led, *s_mode, *s_profile, *s_room, *s_vol, *s_vol_lbl, *s_foot, *s_bright_lbl, *s_rate, *s_media[MEDIA_KEYS], *s_media_icon;
 static lv_obj_t *s_bar[METERS], *s_bar_lbl[METERS], *s_in_title, *s_top_title;
 static lv_obj_t *s_meters, *s_dot[VIS_COUNT];
 static lv_obj_t *s_tune_sl[TUNES], *s_tune_lbl[TUNES], *s_tune_tick[TUNES];
@@ -295,6 +297,8 @@ static void pick_mode(uint32_t mode)
     if (mode == MODE_AIRPLAY) {
         p.layout = HRTF_LAYOUT_AIRPLAY;
         ui_wifi_card_show();            // 已經在 AirPlay 時再選一次，可重新顯示 Wi-Fi 狀態
+    } else if (mode == MODE_STEREO) {
+        p.layout = HRTF_LAYOUT_STEREO;
     } else if (!p.bypass) {             // BYPASS 沿用目前的來源與聲道格式，A/B 比較時不必重新連線
         p.layout = (uint8_t)mode;
     }
@@ -425,10 +429,24 @@ static void on_brightness(lv_event_t *e)        // 拖動時立即生效
 }
 
 // ---- 各選擇按鈕的選項與圖示 ----
-static const char *mode_name(uint32_t i)     { return i == MODE_BYPASS ? TR(T_BYPASS) : hrtf_layout_name(i == MODE_AIRPLAY ? HRTF_LAYOUT_AIRPLAY : i); }
+static const char *layout_name(uint32_t l)   { return l == HRTF_LAYOUT_STEREO ? TR(T_STEREO) : hrtf_layout_name(l); }
+static const char *mode_name(uint32_t i)     { return i == MODE_BYPASS ? TR(T_BYPASS) : layout_name(i == MODE_STEREO ? HRTF_LAYOUT_STEREO : i == MODE_AIRPLAY ? HRTF_LAYOUT_AIRPLAY : i); }
+static const char *rate_name(uint32_t i)
+{
+    static const char *const khz[RATES] = { NULL, "44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz", "352.8 kHz", "384 kHz" };
+    return i ? khz[i] : TR(T_AUTO);
+}
 static const char *profile_name(uint32_t i)  { return TR(T_PROFILE_0 + i); }
 static const char *language_name(uint32_t i) { return ui_text(i, T_LANG_NAME); }        // 以各自的文字顯示
 static const char *theme_name(uint32_t i)    { return TR(T_THEME_0 + i); }
+static void pick_rate(uint32_t i)
+{
+    s_prefs.out_rate = (uint8_t)i;
+    if (s_prefs_changed) {
+        s_prefs_changed(&s_prefs);
+    }
+}
+
 static const char *rotation_name(uint32_t i)
 {
     static const char *const deg[UI_ROTATIONS] = { NULL, "90°", "180°", "270°" };
@@ -463,7 +481,7 @@ static void draw_text(lv_layer_t *layer, const lv_area_t *a, const char *t, cons
 // 由上往下看的喇叭位置；7.1.4 的天花板聲道在內圈
 static void mode_icon(lv_layer_t *layer, const lv_area_t *a, uint32_t mode, lv_color_t color)
 {
-    static const int16_t angles[2][7] = { { 0, 35, 325, 110, 250, -1, -1 }, { 0, 40, 320, 90, 270, 140, 220 } };
+    static const int16_t angles[3][7] = { { 0, 35, 325, 110, 250, -1, -1 }, { 0, 40, 320, 90, 270, 140, 220 }, { 40, 320, -1 } };
     const int32_t size = lv_area_get_width(a), cx = a->x1 + size / 2, cy = a->y1 + size / 2, dot = size / 6, r = (size - dot) / 2;
     if (mode == MODE_AIRPLAY) {
         draw_text(layer, a, LV_SYMBOL_WIFI, &lv_font_montserrat_28, color);
@@ -474,7 +492,7 @@ static void mode_icon(lv_layer_t *layer, const lv_area_t *a, uint32_t mode, lv_c
         draw_box(layer, a->x1 + 3, cy + size / 6 - 2, size - 6, 4, 2, color, 0);
         return;
     }
-    const int16_t *const deg = angles[mode != HRTF_LAYOUT_51];
+    const int16_t *const deg = angles[mode == MODE_STEREO ? 2 : mode != HRTF_LAYOUT_51];
     draw_box(layer, cx - r, cy - r, 2 * r, 2 * r, LV_RADIUS_CIRCLE, lv_color_mix(color, C_CARD, lv_color_eq(color, C_ON_ACCENT) ? LV_OPA_30 : LV_OPA_40), 1);
     for (int i = 0; i < 7 && deg[i] >= 0; i++) {
         draw_box(layer, cx + r * lv_trigo_sin(deg[i]) / 32768 - dot / 2, cy - r * lv_trigo_cos(deg[i]) / 32768 - dot / 2, dot, dot, LV_RADIUS_CIRCLE, color, 0);
@@ -531,11 +549,23 @@ static void rotation_icon(lv_layer_t *layer, const lv_area_t *a, uint32_t i, lv_
     draw_box(layer, i == 1 ? x + w - t : x, i == 2 ? y + h - t : y, i & 1 ? t : w, i & 1 ? h : t, 3, color, 0);
 }
 
+static void rate_icon(lv_layer_t *layer, const lv_area_t *a, uint32_t i, lv_color_t color)          // 取樣後的波形
+{
+    static const int8_t h[7] = { 4, 9, 6, 0, -6, -9, -4 };
+    (void)i;
+    const int32_t size = lv_area_get_width(a), w = size / 10, cy = a->y1 + size / 2;
+    for (int32_t k = 0; k < 7; k++) {
+        const int32_t x = a->x1 + (size - w) * k / 6, y = cy - size * h[k] / 22;
+        draw_box(layer, x, LV_MIN(y, cy) - w / 2, w, LV_ABS(y - cy) + w, w / 2, color, 0);
+    }
+}
+
 static const ui_picker_t s_pick_mode     = { mode_name, mode_icon, pick_mode, MODES, 3, PICK_ICON_TOP };
 static const ui_picker_t s_pick_profile  = { profile_name, profile_icon, pick_profile, HRTF_PROFILE_COUNT, 2, PICK_TEXT };
 static const ui_picker_t s_pick_language = { language_name, language_icon, pick_language, LANG_COUNT, 2, PICK_TEXT };
 static const ui_picker_t s_pick_theme    = { theme_name, theme_icon, pick_theme, THEMES, 2, PICK_ICON_LEFT };
 static const ui_picker_t s_pick_rotation = { rotation_name, rotation_icon, pick_rotation, UI_ROTATIONS, 2, PICK_ICON_LEFT };
+static const ui_picker_t s_pick_rate     = { rate_name, rate_icon, pick_rate, RATES, 3, PICK_CENTER };
 
 // ---- 首頁卡片的視覺化：左右滑動切換，點一下也會換到下一種 ----
 static void show_vis(uint32_t mode)
@@ -571,11 +601,11 @@ static void on_card(lv_event_t *e)
 // 依格式顯示 2、6、8 或 12 條輸入電平；天花板聲道自成一組
 static void layout_meters(uint8_t layout)
 {
-    static const uint8_t pitches[HRTF_LAYOUT_COUNT] = { 56, 41, 28, 84 }, lefts[HRTF_LAYOUT_COUNT] = { 18, 18, 18, 116 };
+    static const uint8_t pitches[HRTF_LAYOUT_COUNT] = { 56, 41, 28, 84, 84 }, lefts[HRTF_LAYOUT_COUNT] = { 18, 18, 18, 116, 116 };
     const int32_t pitch = pitches[layout], left = lefts[layout], n_in = (int32_t)hrtf_layout_channels(layout);
     const bool has_top = layout == HRTF_LAYOUT_714;
     char t[48];
-    lv_snprintf(t, sizeof(t), TR(T_INPUT), hrtf_layout_name(layout));
+    lv_snprintf(t, sizeof(t), TR(T_INPUT), layout_name(layout));
     lv_label_set_text(s_in_title, t);
     if (has_top) lv_obj_remove_flag(s_top_title, LV_OBJ_FLAG_HIDDEN);
     else         lv_obj_add_flag(s_top_title, LV_OBJ_FLAG_HIDDEN);
@@ -908,6 +938,7 @@ static void build_settings(lv_obj_t *pg)
     ui_picker_create(pg, &color, TR(T_COLOR), &s_pick_theme, s_prefs.theme, PICK_BELOW);
     ui_picker_create(pg, &rotation, TR(T_ROTATION), &s_pick_rotation, s_prefs.rot, PICK_BELOW);
     build_brightness(pg);
+    s_rate = ui_picker_create(pg, &s_pl->rate, TR(T_OUT_RATE), &s_pick_rate, s_prefs.out_rate, PICK_ABOVE);
 }
 
 static void build(void)
@@ -964,6 +995,7 @@ void ui_screen_create(lv_obj_t *scr, const ui_prefs_t *prefs)
     if (s_prefs.theme >= THEMES)    s_prefs.theme = 0;
     if (s_prefs.vis >= VIS_COUNT)   s_prefs.vis = VIS_METERS;
     if (s_prefs.rot >= UI_ROTATIONS) s_prefs.rot = 0;
+    if (s_prefs.out_rate >= RATES)   s_prefs.out_rate = 0;
     s_prefs.bright = (uint8_t)LV_CLAMP(UI_BRIGHT_MIN, s_prefs.bright, 100U);
     s_scr = scr;
     build();
@@ -993,7 +1025,10 @@ static void sync_params(void)
     const bool first = s_shown.head_cm < 0.0f;
     s_syncing = true;
     if (first || p.bypass != s_shown.bypass || p.layout != s_shown.layout) {
-        ui_picker_select(s_mode, p.bypass ? (uint32_t)MODE_BYPASS : p.layout == HRTF_LAYOUT_AIRPLAY ? (uint32_t)MODE_AIRPLAY : p.layout);
+        ui_picker_select(s_mode, p.bypass ? (uint32_t)MODE_BYPASS : p.layout == HRTF_LAYOUT_AIRPLAY ? (uint32_t)MODE_AIRPLAY :
+                                 p.layout == HRTF_LAYOUT_STEREO ? (uint32_t)MODE_STEREO : p.layout);
+        const bool hrtf = !p.bypass && p.layout != HRTF_LAYOUT_STEREO;                  // 兩者都不使用演算法，按鈕變暗但仍可預先選擇
+        lv_obj_set_style_opa(s_profile, hrtf ? LV_OPA_COVER : LV_OPA_50, 0);
     }
     if (first || p.bypass != s_shown.bypass) {              // BYPASS 時輸入電平停止，標籤變暗
         lv_obj_set_style_text_opa(s_in_title, p.bypass ? LV_OPA_40 : LV_OPA_COVER, 0);
@@ -1085,9 +1120,19 @@ static uint32_t source_channels(const ui_model_t *m, uint32_t total)
     return seen;
 }
 
+static void khz(char out[12], uint32_t hz)         // 44100 -> 44.1、48000 -> 48
+{
+    if (hz % 1000U) lv_snprintf(out, 12, "%u.%u", (unsigned)(hz / 1000U), (unsigned)(hz / 100U % 10U));
+    else            lv_snprintf(out, 12, "%u", (unsigned)(hz / 1000U));
+}
+
 void ui_screen_update(const ui_model_t *m)
 {
     char t[128];
+    if (m->rate_setting != s_prefs.out_rate && m->rate_setting < RATES) {
+        s_prefs.out_rate = m->rate_setting;
+        ui_picker_select(s_rate, s_prefs.out_rate);
+    }
     sync_params();
     sync_volume(m->host_mute ? -60.0f : m->volume_db);
 
@@ -1109,7 +1154,7 @@ void ui_screen_update(const ui_model_t *m)
 
     if (s_cur_page == PAGE_MAIN) {
         const ui_vis_data_t v = {
-            .rate = m->rate, .layout = s_shown.layout, .bypass = s_shown.bypass,
+            .rate = m->scope_rate, .layout = s_shown.layout, .bypass = s_shown.bypass,
             .in_db = s_meter_db, .out_db = s_meter_db + AUDIO_IN_CHANNELS, .floor_db = METER_MIN,
         };
         ui_vis_update(&v);
@@ -1124,7 +1169,7 @@ void ui_screen_update(const ui_model_t *m)
     const uint32_t ch = source_channels(m, hrtf_layout_channels(s_shown.layout));
     bool ready = false;
     if (!m->airplay && m->switching) {
-        lv_snprintf(t, sizeof(t), TR(T_SWITCHING), hrtf_layout_name(s_shown.layout));
+        lv_snprintf(t, sizeof(t), TR(T_SWITCHING), layout_name(s_shown.layout));
     } else if (m->airplay ? m->wifi.state != WIFI_ST_CONNECTED : !m->usb_mounted) {
         lv_snprintf(t, sizeof(t), "%s", TR(m->airplay ? T_NO_WIFI : T_NO_USB));
     } else if (!m->airplay && !m->usb_high_speed) {
@@ -1132,7 +1177,11 @@ void ui_screen_update(const ui_model_t *m)
     } else if (m->host_mute) {
         lv_snprintf(t, sizeof(t), "%s", TR(m->airplay ? T_MUTE : T_MUTED_PC));
     } else {
-        lv_snprintf(t, sizeof(t), "%s kHz / %u ch", m->rate == AUDIO_RATE_48K ? "48" : "44.1", (unsigned)ch);
+        char in[12], out[12];
+        khz(in, m->rate);
+        khz(out, m->out_rate);
+        if (m->rate == m->out_rate) lv_snprintf(t, sizeof(t), "%s kHz / %u ch", in, (unsigned)ch);
+        else                        lv_snprintf(t, sizeof(t), "%s → %s kHz / %u ch", in, out, (unsigned)ch);
         ready = true;
     }
     if (lv_strcmp(lv_label_get_text(s_status), t) != 0) {
@@ -1151,7 +1200,9 @@ void ui_screen_update(const ui_model_t *m)
         const int lx = LV_CLAMP(0, (int)lroundf(-lim * 10.0f), 99);
         const int ppm = LV_CLAMP(-999, (int)lroundf(m->drift_ppm), 999);
         // 各項的字數固定，超出時停在最大值；配合等寬數字，文字不會左右移動
-        int n = lv_snprintf(t, sizeof(t), "DSP %02d%%   %u taps   ", (int)lroundf(load), (unsigned)m->taps);
+        int n = lv_snprintf(t, sizeof(t), "DSP %02d%%   ", (int)lroundf(load));
+        if (m->taps) n += lv_snprintf(t + n, sizeof(t) - (size_t)n, "%u taps   ", (unsigned)m->taps);
+        else         n += lv_snprintf(t + n, sizeof(t) - (size_t)n, "%s   ", s_shown.layout == HRTF_LAYOUT_STEREO ? TR(T_STEREO) : TR(T_BYPASS));
         n += lv_snprintf(t + n, sizeof(t) - (size_t)n, TR(T_LIMITER), lx / 10, lx % 10);
         n += lv_snprintf(t + n, sizeof(t) - (size_t)n, "\n");
         n += lv_snprintf(t + n, sizeof(t) - (size_t)n, TR(T_DRIFT), ppm);

@@ -1,5 +1,5 @@
 // P4 版 DSP 主機端測試。於 p4_local_dac 目錄執行：
-//   cc -O2 -std=gnu11 -Imain test_host/test_p4_dsp.c main/{fft_conv,late_reverb,resampler,brir_data,hrtf_engine,center_eq,vis_dsp}.c -lm -o /tmp/test_p4 && /tmp/test_p4 main/brir_data.bin
+//   cc -O2 -std=gnu11 -Imain test_host/test_p4_dsp.c main/{fft_conv,late_reverb,resampler,rate_conv,brir_data,hrtf_engine,center_eq,vis_dsp}.c -lm -o /tmp/test_p4 && /tmp/test_p4 main/brir_data.bin
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,7 +11,9 @@
 #include "fft_conv.h"
 #include "hrtf_engine.h"
 #include "late_reverb.h"
+#include "rate_conv.h"
 #include "resampler.h"
+#include "ring_buffer.h"
 #include "vis_dsp.h"
 
 #define B DSP_BLOCK_FRAMES
@@ -137,43 +139,96 @@ static void test_reverb(void)
     CHECK(fabs(10 * log10(el / er)) < 0.3, "左右耳全頻段能量差 %.2f dB (1/3 八度最大 %.2f dB)", 10 * log10(el / er), nb);
 }
 
-static void test_resampler(void)
+// 不同取樣率之間的轉換：頻率 f、振幅 0.5 的正弦波，回傳輸出樣本數 (只取左聲道)
+static float s_conv[400000];
+static int convert(uint32_t fi, uint32_t fo, bool track, float corr, double f, uint32_t *most)
 {
-    printf("3. 分數重取樣與漂移控制\n");
-    rs_init();
-    const double hz[4] = {1000, 6000, 10000, 16000};
-    double worst = 1e9;
-    for (int k = 0; k < 4; k++) {
-        static resampler_t rs; rs_reset(&rs, 384); rs.corr = 0.000237f;
-        static float out[80000]; int n = 0, t = 0;
-        for (int b = 0; b < 300; b++) {
-            float l[B], o[RS_MAX_OUT_FRAMES * 2];
-            for (uint32_t i = 0; i < B; i++, t++) l[i] = (float)(0.5 * sin(2 * M_PI * hz[k] / 48000 * t));
-            uint32_t m = rs_process(&rs, l, l, o);
-            for (uint32_t i = 0; i < m; i++) out[n++] = o[2 * i];
-        }
-        double snr = sine_snr(out + 4000, 20000, 2 * M_PI * hz[k] / 48000 * (1.0 + (double)rs.corr));
-        printf("     %5.0f Hz SNR %.1f dB\n", hz[k], snr);
-        worst = fmin(worst, snr);
+    static float in[RC_MAX_IN][2], out[RC_MAX_OUT + 1U][2];
+    const uint32_t c = rc_chunk(fi);
+    int n = 0; double ph = 0;
+    rc_config(fi, fo, track); rc_set_corr(corr);
+    out[RC_MAX_OUT][0] = 123.0f;
+    for (uint32_t i = 0; i < fi / c / 4U; i++) {
+        for (uint32_t k = 0; k < c; k++) { in[k][0] = (float)(0.5 * sin(ph)); in[k][1] = -in[k][0]; ph += 2 * M_PI * f / fi; if (ph > 2 * M_PI) ph -= 2 * M_PI; }
+        const uint32_t m = rc_process((const float (*)[2])in, c, out);
+        if (m > *most) *most = m;
+        for (uint32_t k = 0; k < m; k++) { if (out[k][0] != -out[k][1]) s_fail++; s_conv[n++] = out[k][0]; }
     }
-    CHECK(worst > 95, "最差 SNR %.1f dB", worst);
+    if (out[RC_MAX_OUT][0] != 123.0f) s_fail++;
+    return n;
+}
 
+static void test_rate_conv(void)
+{
+    printf("3. 取樣率轉換與時脈追蹤\n");
+    rc_init();
+    double worst = 1e9, flat = 0, ratio = 0; uint32_t most = 0;
+    for (uint32_t a = 0; a < RC_RATES; a++) for (uint32_t b = 0; b < RC_RATES; b++) for (int t = 0; t < 2; t++) {
+        const uint32_t fi = rc_rates[a], fo = rc_rates[b]; const float corr = t ? 0.000237f : 0.0f;
+        if (a == b && !t) { rc_config(fi, fo, false); if (!rc_bypassed()) s_fail++; continue; }
+        const double hz[3] = { 997, 10007, 19001 };
+        for (int k = 0; k < 3; k++) {
+            const int n = convert(fi, fo, t, corr, hz[k], &most), skip = (int)fo / 50, len = n - skip;
+            const double w = 2 * M_PI * hz[k] * (1.0 + (double)corr) / fo;
+            worst = fmin(worst, sine_snr(s_conv + skip, len, w));
+            double e = 0; for (int i = skip; i < n; i++) e += s_conv[i] * s_conv[i];
+            if (k < 2) flat = fmax(flat, fabs(10 * log10(e / len / 0.125)));
+            ratio = fmax(ratio, fabs((double)n / (fi / rc_chunk(fi) / 4U * rc_chunk(fi)) * fi / fo * (1.0 + (double)corr) - 1.0) * n);
+        }
+    }
+    CHECK(worst > 98, "8 x 8 種取樣率 (固定與追蹤時脈)：最差 SNR %.1f dB", worst);        // 含 20 kHz 以上的殘餘
+    CHECK(flat < 0.01 && ratio < 5 && most <= RC_MAX_OUT, "10 kHz 以下增益誤差 %.4f dB，長度誤差 %.1f 幀，單次最多輸出 %u 幀", flat, ratio, (unsigned)most);
+    // 超過輸出上限的頻率不可折回 20 kHz 以下
+    double alias = 0;
+    for (double f = 28500; f < 191000; f += 3300) { if (fabs(f - 48000 * round(f / 48000)) > 20000) continue; const int n = convert(384000, 48000, false, 0, f, &most); for (int i = 1000; i < n; i++) alias = fmax(alias, fabs(s_conv[i])); }
+    CHECK(alias < 0.5 * 2e-6, "384 -> 48 kHz：會折回 20 kHz 以下的聲音衰減 %.0f dB", 20 * log10(alias / 0.5));
+
+    // 兩種追蹤方式：在板子上重取樣，或請電腦調整傳送速度 (都以 mult 倍的取樣率測試)
     const double ppm[4] = {-800, -60, 120, 800};
-    for (int k = 0; k < 4; k++) {
-        static resampler_t rs; rs_reset(&rs, RING_BUF_PREFILL_FRAMES);
-        double ring = RING_BUF_PREFILL_FRAMES, lo = 1e9, hi = 0, acc = 0;
-        float z[B] = {0}, o[RS_MAX_OUT_FRAMES * 2];
+    for (int k = 0; k < 8; k++) {
+        const bool host = k >= 4; const double err = ppm[k % 4] * 1e-6; const int mult = host ? 8 : 1;
+        const double target = host ? 1536 : RING_BUF_PREFILL_FRAMES, cap = host ? RING_BUF_WORDS / 2 : RING_BUF_WORDS / AUDIO_IN_CHANNELS;
+        drift_t d; drift_reset(&d, (float)target);
+        double ring = target, lo = 1e9, hi = 0, acc = 0;
         for (int b = 0; b < 375 * 240; b++) {
-            rs_update(&rs, (uint32_t)ring);
-            uint32_t m = rs_process(&rs, z, z, o);
-            ring -= B;
-            acc += m * (1.0 + ppm[k] * 1e-6);                    // 主機在 DAC 播放 m 幀期間送入的幀數
-            double in = floor(acc / 6) * 6; acc -= in; ring += in;
+            drift_update(&d, (uint32_t)ring);
+            // 板子播放一個區塊的期間，電腦送入的幀數
+            acc += host ? B * mult * (1.0 + err) * (1.0 - (double)d.corr) : B * (1.0 + err) / (1.0 + (double)d.corr);
+            const double in = floor(acc / (6 * mult)) * 6 * mult; acc -= in; ring += in - B * mult;
             if (b > 375 * 3) { lo = fmin(lo, ring); hi = fmax(hi, ring); }
         }
-        CHECK(lo > B && hi < RING_BUF_CAPACITY_FRAMES - 64 && fabs(rs.corr * 1e6 - ppm[k]) < 20,
-              "時脈差 %+.0f ppm：補償 %+.0f ppm，水位 %.0f ~ %.0f", ppm[k], rs.corr * 1e6, lo, hi);
+        CHECK(lo > B * mult / 4 && hi < cap - 48 && fabs((double)d.corr - err) < 20e-6,
+              "時脈差 %+.0f ppm，%s：補償 %+.0f ppm，水位 %.0f ~ %.0f (容量 %.0f)", err * 1e6, host ? "電腦調整" : "重取樣", d.corr * 1e6, lo, hi, cap);
     }
+}
+
+static void test_ring(void)
+{
+    printf("   環形緩衝區\n");
+    static ring_t r; static int32_t in[700 * 12], out[4200 * 12];
+    int bad = 0;
+    for (int f = 0; f < 6; f++) {
+        const uint32_t w = f & 1 ? 2 : 12, cap = RING_BUF_WORDS / w;
+        ring_close(&r); if (!ring_closed(&r)) bad++;
+        ring_write(&r, in, w, 10); if (ring_level(&r)) bad++;            // 更換格式中：丟棄
+        ring_open(&r, w);
+        ring_write(&r, in, w == 2 ? 12 : 2, 10); if (ring_level(&r)) bad++;    // 寬度不符：丟棄
+        uint32_t wr = 0, rd = 0, over = atomic_load(&r.overruns);
+        for (int i = 0; i < 20000; i++) {
+            uint32_t n = (uint32_t)rand() % 60U, m = (uint32_t)rand() % 60U, space = cap - (wr - rd);
+            for (uint32_t k = 0; k < n * w; k++) in[k] = (int32_t)(wr * w + k);
+            ring_write(&r, in, w, n);
+            if (n > space) { over++; n = space; }
+            wr += n;
+            if (ring_level(&r) != wr - rd || atomic_load(&r.overruns) != over) bad++;
+            const uint32_t got = ring_read(&r, out, m), want = m < wr - rd ? m : wr - rd;
+            if (got != want) bad++;
+            for (uint32_t k = 0; k < m * w; k++) if (out[k] != (k < got * w ? (int32_t)(rd * w + k) : 0)) bad++;
+            rd += got;
+            if (i % 1000 == 999) { ring_flush(&r); rd = wr; if (ring_level(&r)) bad++; }
+        }
+    }
+    CHECK(bad == 0, "12 與 2 聲道，跨越結尾、寫滿、讀空、更換格式：%d 個錯誤", bad);
 }
 
 static int32_t s_in[B][AUDIO_IN_CHANNELS];
@@ -199,7 +254,7 @@ static double tone_db(const float *x, int n, double hz)
 }
 
 // 中間聲音修正：以噪音量測單一頻率的增益
-static double center_gain(const center_eq_info_t *info, float hz, float left_only, bool on, float *side_db)
+static double center_gain(const center_eq_info_t *info, float hz, float left_only, float *side_db)
 {
     static float l[B], r[B];
     center_eq_config(48000, info, 1.0f); center_eq_reset();
@@ -209,7 +264,7 @@ static double center_gain(const center_eq_info_t *info, float hz, float left_onl
             const double x = 0.1 * sin(2 * M_PI * hz / 48000 * n), y = left_only * 0.1 * sin(2 * M_PI * hz * 1.03 / 48000 * n);    // 共同成分與只在左邊的成分
             l[i] = (float)(x + y); r[i] = (float)x;
         }
-        center_eq_process(l, r, on);
+        center_eq_process(l, r);
         if (b < 2000) continue;
         for (uint32_t i = 0; i < B; i++) {
             const double w = 2 * M_PI * hz / 48000 * (double)(n - B + i), v = w * 1.03;
@@ -225,18 +280,18 @@ static void test_center(void)
 {
     printf("4. 中間聲音修正\n");
     const center_eq_info_t on = { 800, -2.7f, 2500, 2.0f, 5.5f }, off = { 800, 0, 2500, 2.0f, 0 };
-    const double g0 = center_gain(&on, 60, 0, true, NULL), g1 = center_gain(&on, 2500, 0, true, NULL);
+    const double g0 = center_gain(&on, 60, 0, NULL), g1 = center_gain(&on, 2500, 0, NULL);
     CHECK(fabs(g0 + 2.7) < 0.15 && fabs(g1 - 5.3) < 0.4, "左右相同：60 Hz %+.2f dB、2.5 kHz %+.2f dB", g0, g1);
     float leak;
-    const double g2 = center_gain(&on, 2500, 1.0f, true, &leak);
+    const double g2 = center_gain(&on, 2500, 1.0f, &leak);
     CHECK(g2 > 3.0 && leak < -30, "加上同音量、只在左邊的聲音：中間仍修正 %+.2f dB，左邊的聲音漏到右聲道 %.0f dB", g2, leak);
     static float l[B], r[B], x[B], y[B]; double e = 0;
     center_eq_config(48000, &on, 1.0f); center_eq_reset();
-    for (int b = 0; b < 500; b++) { for (uint32_t i = 0; i < B; i++) { l[i] = x[i] = rnd(); r[i] = 0; } center_eq_process(l, r, true); for (uint32_t i = 0; i < B; i++) e = fmax(e, fmax(fabs(l[i] - x[i]), fabs(r[i]))); }
+    for (int b = 0; b < 500; b++) { for (uint32_t i = 0; i < B; i++) { l[i] = x[i] = rnd(); r[i] = 0; } center_eq_process(l, r); for (uint32_t i = 0; i < B; i++) e = fmax(e, fmax(fabs(l[i] - x[i]), fabs(r[i]))); }
     CHECK(e < 1e-12, "只有左聲道時完全不變 (最大差異 %.1e)", e);
-    for (int b = 0; b < 500; b++) { for (uint32_t i = 0; i < B; i++) { l[i] = x[i] = rnd(); r[i] = y[i] = -x[i]; } center_eq_process(l, r, true); for (uint32_t i = 0; b > 400 && i < B; i++) e = fmax(e, fmax(fabs(l[i] - x[i]), fabs(r[i] - y[i]))); }
+    for (int b = 0; b < 500; b++) { for (uint32_t i = 0; i < B; i++) { l[i] = x[i] = rnd(); r[i] = y[i] = -x[i]; } center_eq_process(l, r); for (uint32_t i = 0; b > 400 && i < B; i++) e = fmax(e, fmax(fabs(l[i] - x[i]), fabs(r[i] - y[i]))); }
     CHECK(e < 1e-6, "左右反相時不修正 (最大差異 %.1e)", e);
-    CHECK(fabs(center_gain(&on, 2500, 0, false, NULL)) < 1e-3 && fabs(center_gain(&off, 2500, 0, true, NULL)) < 1e-3, "BYPASS 或增益為 0 dB 時不變");
+    CHECK(fabs(center_gain(&off, 2500, 0, NULL)) < 1e-3, "增益為 0 dB 時不變");
 }
 
 static void test_engine(const uint8_t *blob, size_t len, const char *dump)
@@ -300,6 +355,26 @@ static void test_engine(const uint8_t *blob, size_t len, const char *dump)
         for (int e = 0; e < 2; e++) for (int i = 0; i < 32 * (int)B; i++) d = fmax(d, fabs(a[e][i] - 0.70710678 * b[e][i]));
     }
     CHECK(d < 1e-6, "BYPASS：天花板聲道以 -3 dB 併入同側聲道，最大差異 %.1e", d);
+
+    // BYPASS：只剩固定延遲的降混，所有設定都不影響；切換設定時濾波器仍會更新；切回後與從未 BYPASS 相同
+    {
+        static float ref[2][32 * B]; hrtf_params_t q = p; double worst = 0, tail = 0; int nz = 0, at = -1;
+        static const float want[AUDIO_IN_CHANNELS][2] = { {1, 0}, {0, 1}, {.70710678f, .70710678f}, {1.41421356f, 1.41421356f}, {.70710678f, 0}, {0, .70710678f},
+                                                          {.70710678f, 0}, {0, .70710678f}, {.70710678f, 0}, {0, .70710678f}, {.5f, 0}, {0, .5f} };
+        q.room = HRTF_ROOM_HALL; q.profile = HRTF_PROFILE_LARGE_EAR; q.bass_db = 6; q.treble_db = -6; q.width = 1.5f; q.center_db = -12; q.surround_db = 6; q.lfe_db = 10; q.ambience = 1.5f;
+        hrtf_engine_set_params(&q); settle();
+        for (int c = 0; c < (int)AUDIO_IN_CHANNELS; c++) {
+            engine_ir(c, a[0], a[1], 32);
+            for (int e = 0; e < 2; e++) for (int i = 0; i < 32 * (int)B; i++) if (fabsf(a[e][i]) > 1e-7f) { nz++; if (at < 0) at = i; if (i != at) nz += 1000; worst = fmax(worst, fabs(a[e][i] - want[c][e])); }
+        }
+        hrtf_engine_read_meters(&m);
+        CHECK(nz == 14 && worst < 1e-6 && m.active_taps == 0, "BYPASS：每個聲道只剩一個延遲 %d 樣本的脈衝，降混比例誤差 %.1e，音調、寬度、聲道音量與房間都不套用", at, worst);
+        q.bypass = false; hrtf_engine_set_params(&q); run_silence(12);
+        for (int blk = 0; blk < 200; blk++) { hrtf_engine_process(s_in, s_l, s_r); for (uint32_t i = 0; i < B; i++) tail = fmax(tail, fmax(fabs(s_l[i]), fabs(s_r[i]))); }
+        engine_ir(AUDIO_CH_FL, a[0], a[1], 32); hrtf_engine_init(blob, len, 48000); settle(); engine_ir(AUDIO_CH_FL, ref[0], ref[1], 32); worst = 0;
+        for (int e = 0; e < 2; e++) for (int i = 0; i < 8 * (int)B; i++) worst = fmax(worst, fabs(a[e][i] - ref[e][i]));
+        CHECK(tail < 1e-6 && worst < 1e-4, "離開 BYPASS：沒有殘留的聲音 (%.1e)，響應與重新開機後相同 (差 %.1e)", tail, worst);
+    }
     p.bypass = false;
 
     // 前方高度：只改變前方三聲道在 7 kHz 附近的直達音
@@ -370,6 +445,8 @@ static void test_engine(const uint8_t *blob, size_t len, const char *dump)
     }
     hrtf_engine_read_meters(&m);
     CHECK(pk <= 0.9445 && m.limiter_db < -1, "十二聲道滿刻度：輸出峰值 %.4f，限幅 %.1f dB", pk, m.limiter_db);
+    run_silence(1500); hrtf_engine_read_meters(&m); run_silence(10); hrtf_engine_read_meters(&m);
+    CHECK(m.limiter_db == 0.0f, "限幅結束後增益回到 0 dB (%.4f)", m.limiter_db);
 
     // 低電平解析度：-60 dBFS、997 Hz
     hrtf_params_default(&p); hrtf_engine_set_params(&p); settle(); run_silence(1500);
@@ -493,7 +570,8 @@ int main(int argc, char **argv)
     srand(1);
     test_conv();
     test_reverb();
-    test_resampler();
+    test_rate_conv();
+    test_ring();
     test_center();
     test_engine(blob, len, argc > 2 ? argv[2] : NULL);
     test_vis();

@@ -10,6 +10,7 @@
 #include "tusb.h"
 #include "audio_input.h"
 #include "hrtf_engine.h"
+#include "rate_conv.h"
 
 static const char *TAG = "usb";
 
@@ -27,7 +28,7 @@ static _Atomic bool     s_switching;
 static _Atomic uint32_t s_rate = AUDIO_RATE_DEFAULT;
 static _Atomic bool     s_streaming, s_enabled = true;
 static _Atomic uint32_t s_packets, s_bad;
-static int16_t s_vol_256;          // 電腦與板子共用同一個音量
+static int16_t s_vol_256 = -20 * 256;      // 電腦與板子共用同一個音量。連線後由電腦設定；電腦第一次見到這個格式時會讀取此值，因此不從最大聲開始
 static bool    s_mute;
 
 #define NOTIFY_VOLUME 1U
@@ -136,6 +137,11 @@ void usb_audio_set_volume(float db)
 // =============================================================================
 // UAC2 控制請求
 // =============================================================================
+// rc_rates[] 由低到高：多聲道只提供前兩種 (44.1、48 kHz)，立體聲全部提供
+static uint32_t rate_count(uint8_t layout) { return layout == HRTF_LAYOUT_STEREO ? RC_RATES : 2U; }
+
+static bool rate_allowed(uint8_t layout, uint32_t fs) { return rc_rate_valid(fs) && fs <= rc_rates[rate_count(layout) - 1U]; }
+
 bool tud_audio_get_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p)
 {
     const audio_control_request_t *req = (const audio_control_request_t *)p;
@@ -146,11 +152,14 @@ bool tud_audio_get_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p
             return tud_audio_buffer_and_schedule_control_xfer(rhport, p, &cur, sizeof(cur));
         }
         if (req->bControlSelector == AUDIO_CS_CTRL_SAM_FREQ && req->bRequest == AUDIO_CS_REQ_RANGE) {
-            audio_control_range_4_n_t(2) range = {
-                .wNumSubRanges = 2,
-                .subrange = { { AUDIO_RATE_44K1, AUDIO_RATE_44K1, 0 }, { AUDIO_RATE_48K, AUDIO_RATE_48K, 0 } },
-            };
-            return tud_audio_buffer_and_schedule_control_xfer(rhport, p, &range, sizeof(range));
+            audio_control_range_4_n_t(RC_RATES) range;
+            const uint32_t n = rate_count(atomic_load(&s_layout));
+            range.wNumSubRanges = (uint16_t)n;
+            for (uint32_t i = 0; i < n; i++) {
+                range.subrange[i].bMin = range.subrange[i].bMax = (int32_t)rc_rates[i];
+                range.subrange[i].bRes = 0;
+            }
+            return tud_audio_buffer_and_schedule_control_xfer(rhport, p, &range, (uint16_t)(2U + n * sizeof(range.subrange[0])));
         }
         if (req->bControlSelector == AUDIO_CS_CTRL_CLK_VALID && req->bRequest == AUDIO_CS_REQ_CUR) {
             audio_control_cur_1_t cur = { .bCur = 1 };
@@ -187,7 +196,7 @@ bool tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p
     if (req->bEntityID == UAC_ENTITY_CLOCK && req->bControlSelector == AUDIO_CS_CTRL_SAM_FREQ && req->wLength == 4) {
         uint32_t fs;
         memcpy(&fs, buf, 4);
-        if (fs != AUDIO_RATE_44K1 && fs != AUDIO_RATE_48K) {
+        if (!rate_allowed(atomic_load(&s_layout), fs)) {
             return false;
         }
         atomic_store(&s_rate, fs);          // DSP 任務於下一個區塊重設 I2S 與濾波器
@@ -234,10 +243,11 @@ bool IRAM_ATTR tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes, uint8_t f
         { AUDIO_CH_FL, AUDIO_CH_FR, AUDIO_CH_FC, AUDIO_CH_LFE, AUDIO_CH_BL, AUDIO_CH_BR, AUDIO_CH_SL, AUDIO_CH_SR },
         { AUDIO_CH_FL, AUDIO_CH_FR, AUDIO_CH_FC, AUDIO_CH_LFE, AUDIO_CH_BL, AUDIO_CH_BR, AUDIO_CH_SL, AUDIO_CH_SR,
           AUDIO_CH_TFL, AUDIO_CH_TFR, AUDIO_CH_TBL, AUDIO_CH_TBR },
+        { AUDIO_CH_FL, AUDIO_CH_FR },
     };
-    static const DRAM_ATTR uint8_t channels[HRTF_LAYOUT_USB_COUNT] = { 6, 8, 12 };
+    static const DRAM_ATTR uint8_t channels[HRTF_LAYOUT_USB_COUNT] = { 6, 8, 12, 2 };
     static int32_t buf[CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX / 4];
-    static int32_t frames[UAC_EP_SIZE(UAC_MAX_CHANNELS) / 24 + 1][AUDIO_IN_CHANNELS];
+    static int32_t frames[CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX / 24 + 1][AUDIO_IN_CHANNELS];
     const uint8_t layout = atomic_load_explicit(&s_layout, memory_order_relaxed);
     const uint32_t ch = channels[layout], frame_bytes = ch * UAC_BYTES_PER_SAMPLE;
 
@@ -256,6 +266,10 @@ bool IRAM_ATTR tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes, uint8_t f
     while ((got = tud_audio_read(buf, chunk)) >= frame_bytes) {
         const uint32_t n = got / frame_bytes;
         const int32_t *src = buf;
+        if (layout == HRTF_LAYOUT_STEREO) {
+            ring_write(s_ring, buf, AUDIO_OUT_CHANNELS, n);
+            continue;
+        }
         for (uint32_t i = 0; i < n; i++) {
             for (uint32_t c = ch; c < AUDIO_IN_CHANNELS; c++) {     // 內部順序的前 ch 個必有資料
                 frames[i][c] = 0;
@@ -264,7 +278,7 @@ bool IRAM_ATTR tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes, uint8_t f
                 frames[i][map[layout][c]] = *src++;
             }
         }
-        ring_write(s_ring, &frames[0][0], n);
+        ring_write(s_ring, &frames[0][0], AUDIO_IN_CHANNELS, n);
     }
     return true;
 }
@@ -319,6 +333,9 @@ void usb_audio_poll_layout(uint8_t want)
     }
     if (atomic_load(&s_switching)) {
         if (esp_timer_get_time() >= t_connect) {
+            if (!rate_allowed(want, atomic_load(&s_rate))) {
+                atomic_store(&s_rate, AUDIO_RATE_DEFAULT);      // 由電腦重新選擇
+            }
             atomic_store(&s_layout, want);
             usb_descriptors_set_layout(want);
             tud_connect();
@@ -331,6 +348,17 @@ void usb_audio_poll_layout(uint8_t want)
         atomic_store(&s_switching, true);
         t_connect = esp_timer_get_time() + RECONNECT_US;
     }
+}
+
+// 回授的單位是每個微幀 (125 us) 的樣本數，16.16 定點。1/65536 個樣本在 48 kHz 相當於 2.5 ppm，
+// 因此把捨去的小數留到下一次，長時間的平均值才會準確
+void usb_audio_set_feedback(uint32_t fs, float corr)
+{
+    static uint32_t rest;
+    const uint64_t nominal = ((uint64_t)fs << 28) / 8000U;      // 比 16.16 多 12 個小數位元
+    const uint64_t v = nominal - (int64_t)(corr * (float)nominal) + rest;
+    rest = (uint32_t)v & 0xFFFU;
+    (void)tud_audio_n_fb_set(0, (uint32_t)(v >> 12));
 }
 
 uint8_t usb_audio_layout(void) { return atomic_load(&s_layout); }

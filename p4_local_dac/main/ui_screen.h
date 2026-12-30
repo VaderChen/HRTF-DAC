@@ -14,7 +14,9 @@ typedef struct {
     bool     air_playing;   // AirPlay 的手機告知正在播放；USB 沒有這項資訊，由畫面依收到的聲音判斷
     bool     airplay;       // 聲音來源是 AirPlay；此時 wifi 有效，usb_* 與 switching 無意義
     wifi_info_t wifi;
-    uint32_t rate;
+    uint32_t rate, out_rate;    // 來源與輸出的取樣率
+    uint32_t scope_rate;    // hrtf_engine_read_scope() 的取樣率
+    uint8_t  rate_setting;  // 同 ui_prefs_t，單鍵指令也能改變
     float    volume_db;     // 目前來源的音量 (<= 0 dB)
     float    in_peak[AUDIO_IN_CHANNELS], out_peak[AUDIO_OUT_CHANNELS];  // 線性峰值
     float    limiter_db, load_pct, drift_ppm;
@@ -27,6 +29,7 @@ typedef struct {
     uint8_t vis;            // ui_vis_mode_t：首頁的視覺化
     uint8_t rot;            // 畫面方向，見 ui_rotate.h
     uint8_t bright;         // 背光百分比，UI_BRIGHT_MIN ~ 100
+    uint8_t out_rate;       // 輸出取樣率：0 = 自動 (與來源相同)，其餘為 rc_rates[out_rate - 1]
 } ui_prefs_t;
 
 // 依 scr 所在顯示器的尺寸採用直式或橫式版面。換方向後以新的 scr 再呼叫一次，會停留在原本的頁面

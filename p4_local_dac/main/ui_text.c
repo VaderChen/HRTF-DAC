@@ -13,6 +13,7 @@ static const char *const s_text[T_COUNT][LANG_COUNT] = {
     [T_VIS_PHASE]    = { "STEREO PHASE", "立體聲相位", "立体声相位", "ステレオ位相", "스테레오 위상", "STEREOPHASE", "PHASE STÉRÉO", "FASE ESTÉREO" },
     [T_MODE]     = { "MODE", "模式", "模式", "モード", "모드", "MODUS", "MODE", "MODO" },
     [T_BYPASS]   = { "BYPASS", "直通", "直通", "バイパス", "바이패스", "BYPASS", "BYPASS", "BYPASS" },
+    [T_STEREO]   = { "Stereo", "立體聲", "立体声", "ステレオ", "스테레오", "Stereo", "Stéréo", "Estéreo" },
     [T_PROFILE]  = { "PROFILE", "演算法", "算法", "プロファイル", "프로필", "PROFIL", "PROFIL", "PERFIL" },
     [T_VOLUME]   = { "VOLUME", "音量", "音量", "音量", "음량", "LAUTSTÄRKE", "VOLUME", "VOLUMEN" },
     [T_MUTE]     = { "Mute", "靜音", "静音", "ミュート", "음소거", "Stumm", "Muet", "Silencio" },
@@ -24,6 +25,9 @@ static const char *const s_text[T_COUNT][LANG_COUNT] = {
     [T_ROTATION] = { "ROTATION", "畫面旋轉", "屏幕旋转", "画面の回転", "화면 회전", "DREHUNG", "ROTATION", "ROTACIÓN" },
     [T_ROT_STD]  = { "Standard", "標準", "标准", "標準", "표준", "Standard", "Standard", "Estándar" },
     [T_BRIGHTNESS] = { "BRIGHTNESS", "亮度", "亮度", "明るさ", "밝기", "HELLIGKEIT", "LUMINOSITÉ", "BRILLO" },
+
+    [T_OUT_RATE]   = { "OUTPUT SAMPLE RATE", "輸出取樣率", "输出采样率", "出力サンプルレート", "출력 샘플 레이트", "AUSGABE-ABTASTRATE", "FRÉQUENCE DE SORTIE", "FRECUENCIA DE SALIDA" },
+    [T_AUTO]       = { "Auto", "自動", "自动", "自動", "자동", "Auto", "Auto", "Auto" },
 
     [T_THEME_0]     = { "Bright", "明亮", "明亮", "ブライト", "밝음", "Hell", "Lumineux", "Luminoso" },
     [T_THEME_0 + 1] = { "Natural", "自然", "自然", "ナチュラル", "자연", "Natur", "Nature", "Natural" },

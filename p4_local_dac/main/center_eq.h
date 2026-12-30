@@ -1,6 +1,5 @@
 #pragma once
 
-#include <stdbool.h>
 #include <stdint.h>
 
 // =============================================================================
@@ -18,5 +17,4 @@ typedef struct {
 void center_eq_reset(void);
 // itd：雙耳時間差的縮放 (頭圍)，凹陷頻率與它成反比。增益皆為 0 dB 時停用
 void center_eq_config(uint32_t fs, const center_eq_info_t *info, float itd);
-// 直接修改左右聲道；on = false 時於一個區塊內淡出 (bypass)
-void center_eq_process(float *l, float *r, bool on);
+void center_eq_process(float *l, float *r);              // 直接修改左右聲道

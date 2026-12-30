@@ -13,6 +13,7 @@ void     audio_input_poll(uint8_t layout);          // 由控制任務定期呼�
 uint8_t  audio_input_layout(void);                  // 目前的 hrtf_layout_t
 uint32_t audio_input_rate(void);
 bool     audio_input_streaming(void);
+void     audio_input_set_feedback(uint32_t fs, float corr);    // DSP 任務回報時脈差，USB 來源會請電腦調整傳送速度
 
 // 播放控制：USB 是電腦的媒體鍵，AirPlay 是送回手機的遙控指令
 bool     audio_input_can_control(void);

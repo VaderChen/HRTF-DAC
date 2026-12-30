@@ -12,7 +12,7 @@
 
 typedef struct {
     bool     mounted, high_speed, streaming;
-    bool     switching;             // 正在重新連線以切換 5.1 / 7.1
+    bool     switching;             // 正在重新連線以切換聲道格式
     uint8_t  layout;                // hrtf_layout_t：目前對電腦宣告的格式
     uint32_t rate;                  // 主機選擇的取樣率
     float    volume_db;
@@ -29,5 +29,6 @@ void     usb_audio_set_volume(float db);        // 在板子上調音量：立�
 bool     usb_audio_can_control(void);            // 電腦醒著且已連線，可以送媒體鍵
 void     usb_audio_media_key(media_key_t key);   // 按一下電腦的媒體鍵
 uint32_t usb_audio_rate(void);
+void     usb_audio_set_feedback(uint32_t fs, float corr);    // 請電腦少送 corr 比例的樣本 (0.0001 = 100 ppm)；由 DSP 任務定期呼叫
 bool     usb_audio_streaming(void);
 void     usb_audio_get_status(usb_audio_status_t *s);

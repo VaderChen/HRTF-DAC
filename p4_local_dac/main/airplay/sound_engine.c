@@ -29,8 +29,8 @@ static const char *TAG = "engine";
 #define PACKET_MAX      8192U
 #define LATE_FRAMES     2048U                   // 過期超過兩個封包才跳過；較近的仍解碼，讓後續封包正確銜接
 
-// 送進 ring 之後，到聲音從 DAC 出來的延遲：ring 水位 + 限幅器前視 + I2S DMA + 重取樣
-#define OUTPUT_FRAMES   (RING_BUF_PREFILL_FRAMES + 64U + I2S_DMA_DESC_NUM * I2S_DMA_FRAME_NUM + 80U)
+// 送進 ring 之後，到聲音從 DAC 出來的延遲：ring 水位 + 限幅器前視 + I2S DMA + 重取樣 (改變輸出取樣率時相差約 2 ms)
+#define OUTPUT_FRAMES   (RING_BUF_PREFILL_FRAMES + 70U + I2S_DMA_DESC_NUM * I2S_DMA_FRAME_NUM + 80U)
 #define RESYNC_MS       50U                     // 誤差超過時直接跳到正確位置，較小的由漂移補償慢慢修正
 
 #define RX_TASK_PRIORITY     12

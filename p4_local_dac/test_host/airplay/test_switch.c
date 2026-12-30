@@ -15,6 +15,7 @@
 #include "hrtf_engine.h"
 #include "mdns.h"
 #include "mdns_airplay.h"
+#include "rtsp_remote.h"
 #include "rtsp_server.h"
 #include "settings.h"
 #include "sound_engine.h"
@@ -60,15 +61,22 @@ uint8_t usb_audio_layout(void) { return s_usb_layout; }
 void usb_audio_set_enabled(bool on) { s_usb_on = on; }
 void usb_audio_set_volume(float db) { s_usb_db = db; audio_input_apply_volume(); }
 uint32_t usb_audio_rate(void) { return 48000; }
+static _Atomic uint32_t s_fb;
+void usb_audio_set_feedback(uint32_t fs, float corr) { (void)corr; s_fb = fs; }
 bool usb_audio_streaming(void) { return true; }
 void usb_audio_get_status(usb_audio_status_t *u) { memset(u, 0, sizeof(*u)); u->volume_db = s_usb_db; }
+static _Atomic int s_usb_key = -1, s_air_key = -1;
+bool usb_audio_can_control(void) { return true; }
+void usb_audio_media_key(media_key_t k) { s_usb_key = (int)k; }
+esp_err_t rtsp_remote_enqueue(uint8_t c, uint32_t *id) { (void)id; s_air_key = c; return ESP_OK; }
+void rtsp_remote_get_status(rtsp_remote_status_t *r) { memset(r, 0, sizeof(*r)); r->connected = true; }
 
 static ring_t s_ring;
 static uint32_t drain(void)                     // 代替 DSP 讀出：立體聲在 FL / FR，其餘聲道為零
 {
     static int32_t f[256][AUDIO_IN_CHANNELS];
     uint32_t n, total = 0;
-    while ((n = ring_read(&s_ring, f, 256)) != 0U) {
+    while ((n = ring_read(&s_ring, &f[0][0], 256)) != 0U) {
         for (uint32_t i = 0; i < n; i++) {
             for (uint32_t c = 0; c < AUDIO_IN_CHANNELS; c++) CHECK(f[i][c] == (c == AUDIO_CH_FL ? 1 : c == AUDIO_CH_FR ? 2 : 0));
         }
@@ -92,6 +100,7 @@ int main(void)
     char text[320];
     bool mute;
     s_link = true;
+    ring_open(&s_ring, AUDIO_IN_CHANNELS);
 
     // 只用 USB：不啟動 Wi-Fi 與收訊引擎
     audio_input_start(&s_ring, HRTF_LAYOUT_71);
@@ -99,11 +108,15 @@ int main(void)
     CHECK(s_wifi_starts == 0 && s_engine_starts == 0 && s_usb_on && audio_input_layout() == HRTF_LAYOUT_71);
     CHECK(audio_input_rate() == 48000 && near(s_host_db, -20.0f) && !airplay_describe(text, sizeof(text)));
 
+    audio_input_set_feedback(48000, 0.0f); CHECK(s_fb == 48000);       // 時脈回授只給 USB
+    s_fb = 0;
+
     // 切到 AirPlay：USB 保持原格式但不再送入聲音；音量改由手機決定
     s_fail_next = 2;                            // 前兩次啟動失敗，應自動重試
     audio_input_poll(HRTF_LAYOUT_AIRPLAY);
     CHECK(!s_usb_on && audio_input_layout() == HRTF_LAYOUT_AIRPLAY && audio_input_rate() == 44100 && s_usb_layout == HRTF_LAYOUT_71);
     CHECK(wait_for(true, true) && s_wifi_starts == 1 && s_engine_starts == 1);
+    audio_input_set_feedback(44100, 0.0f); CHECK(s_fb == 0);
     usleep(50000);
     CHECK(drain() > 0 && audio_input_streaming());
     CHECK(airplay_describe(text, sizeof(text)) && strlen(text) < sizeof(text) - 1U);
@@ -111,6 +124,10 @@ int main(void)
     usb_audio_set_volume(-3.0f);        CHECK(near(s_host_db, -6.02f));             // 電腦此時調音量不影響 AirPlay
     sound_engine_set_volume_q15(0);     CHECK(s_host_mute);
     audio_input_set_volume(-15.0f);     CHECK(near(s_host_db, -15.0f) && !s_host_mute && near(audio_input_get_volume(&mute), -15.0f) && !mute);
+
+    for (int i = 0; i < 40; i++) audio_input_poll(HRTF_LAYOUT_AIRPLAY);         // 播放按鈕送給手機
+    CHECK(audio_input_can_control());
+    audio_input_media_key(MEDIA_NEXT); CHECK(s_air_key == 4 && s_usb_key == -1);
 
     // 切回 USB：停止寫入、停止服務，恢復電腦的音量
     audio_input_poll(HRTF_LAYOUT_51);
@@ -121,6 +138,7 @@ int main(void)
     usleep(50000);
     CHECK(drain() == 0 && !airplay_streaming());
     sound_engine_set_volume_q15(32768); CHECK(near(s_host_db, -3.0f));
+    audio_input_media_key(MEDIA_PREV); CHECK(s_usb_key == MEDIA_PREV && s_air_key == 4);
 
     // 任意時機切換與斷線
     srand(1);

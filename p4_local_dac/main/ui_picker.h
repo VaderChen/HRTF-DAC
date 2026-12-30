@@ -16,7 +16,7 @@ typedef struct {
     void (*icon)(lv_layer_t *layer, const lv_area_t *a, uint32_t i, lv_color_t color);      // 在正方形 a 內繪製
     void (*picked)(uint32_t i);         // 選了任一項 (從泡泡選時包含目前選項)；此時泡泡已關閉
     uint8_t count, cols;                // 最後一列不滿時，該列各項加寬填滿
-    enum { PICK_TEXT, PICK_ICON_LEFT, PICK_ICON_TOP } item;     // 泡泡內各項的排列；PICK_TEXT 只在按鈕上顯示圖示
+    enum { PICK_TEXT, PICK_CENTER, PICK_ICON_LEFT, PICK_ICON_TOP } item;    // 泡泡內各項的排列；PICK_TEXT 與 PICK_CENTER (置中、沒有圓點) 只在按鈕上顯示圖示
 } ui_picker_t;                          // 內容在畫面存在期間必須有效
 
 typedef struct {

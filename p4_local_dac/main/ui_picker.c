@@ -212,6 +212,10 @@ static void add_item(lv_obj_t *bubble, const ui_picker_t *p, uint32_t i, bool on
         lv_obj_set_style_text_align(text(o, p->name(i), s_st.font20, color, 4, h - line - 6, w - 8), LV_TEXT_ALIGN_CENTER, 0);
         return;
     }
+    if (p->item == PICK_CENTER) {
+        lv_obj_set_style_text_align(text(o, p->name(i), s_st.font20, color, 4, ty, w - 8), LV_TEXT_ALIGN_CENTER, 0);
+        return;
+    }
     const int32_t x0 = p->item == PICK_ICON_LEFT ? 54 : 16;
     if (p->item == PICK_ICON_LEFT) {
         icon(o, p, i, color, 13, (h - 30) / 2, 30);

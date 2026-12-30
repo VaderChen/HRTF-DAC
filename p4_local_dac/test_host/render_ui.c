@@ -1,5 +1,5 @@
 // 於電腦上渲染儀表板畫面，並以模擬觸控檢查操作 (不需要硬體)。參數：輸出目錄、語言、配色、方向 (0 = 直式、1 = 橫式)
-// 輸出 XRGB8888 原始檔 (直式 480x800、橫式 800x480)：main、main71、main714、tune、tune_cinema、tune_hall、tune_off、settings、選擇泡泡 pick_*、
+// 輸出 XRGB8888 原始檔 (直式 480x800、橫式 800x480)：main、main71、main714、tune、tune_cinema、tune_hall、tune_off、settings、選擇泡泡 pick_*、立體聲直通 stereo、stereo_convert、
 // AirPlay (airplay、wifi_setup、wifi_failed、wifi_connecting、wifi_connected、wifi_noradio) 與四種視覺化 vis1 ~ vis4
 #include <math.h>
 #include <stdio.h>
@@ -189,7 +189,7 @@ int main(int argc, char **argv)
     ui_screen_set_media_handler(on_media);
     s_lang = prefs.lang;
     ui_screen_create(lv_screen_active(), &prefs);
-    ui_model_t m = { .usb_mounted = true, .usb_high_speed = true, .can_control = true, .playing = true, .rate = 48000, .volume_db = -12, .in_peak = {0.4f, 0.35f, 0.6f, 0.95f, 0.08f, 0.05f, 0.12f, 0.1f, 0.2f, 0.15f, 0.06f, 0.04f},
+    ui_model_t m = { .usb_mounted = true, .usb_high_speed = true, .can_control = true, .playing = true, .rate = 48000, .out_rate = 48000, .scope_rate = 48000, .volume_db = -12, .in_peak = {0.4f, 0.35f, 0.6f, 0.95f, 0.08f, 0.05f, 0.12f, 0.1f, 0.2f, 0.15f, 0.06f, 0.04f},
                      .out_peak = {0.5f, 0.42f}, .limiter_db = -1.3f, .load_pct = 41, .drift_ppm = -23, .taps = 1536 };
     shot(dir, "main", &m);
     p.layout = HRTF_LAYOUT_71; p.profile = HRTF_PROFILE_OVER_EAR; m.volume_db = -17.5f; hrtf_engine_set_params(&p); shot(dir, "main71", &m);
@@ -277,10 +277,22 @@ int main(int argc, char **argv)
         lv_obj_clean(lv_screen_active()); ui_screen_create(lv_screen_active(), &low); run(3, &m); CHECK(shows("10%"));       // 停留在設定頁，並修正過低的值
         lv_obj_clean(lv_screen_active()); ui_screen_create(lv_screen_active(), &prefs); run(3, &m); CHECK(shows("80%"));
     }
-    // 設定頁的三個泡泡；開啟後點泡泡以外的地方關閉
-    static const char *const prefs_shot[3] = { "pick_language", "pick_color", "pick_rotation" };
-    const uint32_t titles[3] = { T_LANGUAGE, T_COLOR, T_ROTATION };
-    for (int i = 0; i < 3; i++) {
+    // 輸出取樣率：回報選取的編號；由單鍵指令改變時按鈕跟著更新
+    {
+        const char *const title = ui_text(prefs.lang, T_OUT_RATE);
+        const int calls = s_calls;
+        CHECK(shows(ui_text(prefs.lang, T_AUTO)));
+        tap_text(title, &m); CHECK(bubble_open());
+        tap_text("384 kHz", &m); CHECK(s_calls == calls + 1 && s_got.out_rate == 8 && s_got.lang == prefs.lang && !bubble_open());
+        ui_model_t r = m;
+        r.rate_setting = 8; run(2, &r); CHECK(shows("384 kHz"));
+        r.rate_setting = 1; run(2, &r); CHECK(shows("44.1 kHz") && s_calls == calls + 1);
+        r.rate_setting = 0; run(2, &r); CHECK(shows(ui_text(prefs.lang, T_AUTO)) && !shows("44.1 kHz"));
+    }
+    // 設定頁的四個泡泡；開啟後點泡泡以外的地方關閉
+    static const char *const prefs_shot[4] = { "pick_language", "pick_color", "pick_rotation", "pick_rate" };
+    const uint32_t titles[4] = { T_LANGUAGE, T_COLOR, T_ROTATION, T_OUT_RATE };
+    for (int i = 0; i < 4; i++) {
         tap_text(ui_text(prefs.lang, titles[i]), &m); shot(dir, prefs_shot[i], &m); CHECK(bubble_open());
         touch(2, 2, 2, &m); CHECK(!bubble_open());
     }
@@ -299,9 +311,26 @@ int main(int argc, char **argv)
     swipe_text(mode, -60, &m); run(20, &m); hrtf_engine_get_params(&p); CHECK(p.layout == HRTF_LAYOUT_71);
     swipe_text(mode, 60, &m); swipe_text(mode, 60, &m); run(20, &m); hrtf_engine_get_params(&p); CHECK(p.layout == HRTF_LAYOUT_AIRPLAY && !p.bypass);     // 往回繞到 AirPlay
     tap_text(mode, &m); tap_text("7.1.4", &m); hrtf_engine_get_params(&p); CHECK(p.layout == HRTF_LAYOUT_714);
+    // 立體聲直通：不使用演算法，也沒有 taps；右上角顯示來源與輸出的取樣率
+    {
+        const char *const stereo = ui_text(prefs.lang, T_STEREO);
+        lv_obj_t *const alg = lv_obj_get_parent(find_text(lv_screen_active(), profile));
+        CHECK(lv_obj_get_style_opa(alg, 0) == LV_OPA_COVER);
+        tap_text(mode, &m); tap_text(stereo, &m); hrtf_engine_get_params(&p); CHECK(p.layout == HRTF_LAYOUT_STEREO && !p.bypass);
+        ui_model_t s = m;
+        s.rate = s.out_rate = 384000; s.taps = 0; s.limiter_db = 0; memset(s.in_peak + 2, 0, sizeof(s.in_peak) - 2 * sizeof(float));
+        run(20, &s); CHECK(status_has("384 kHz / 2 ch") && !status_has("→") && lv_obj_get_style_opa(alg, 0) == LV_OPA_50);
+        CHECK(find_part(lv_screen_active(), "DSP ") && !strstr(lv_label_get_text(find_part(lv_screen_active(), "DSP ")), "taps"));
+        shot(dir, "stereo", &s);
+        s.rate = 176400; s.out_rate = 352800; run(2, &s); CHECK(status_has("176.4 → 352.8 kHz / 2 ch") && status_gap() >= 32);      // 最寬的組合
+        s.rate = 44100; s.out_rate = 384000; shot(dir, "stereo_convert", &s); CHECK(status_has("44.1 → 384 kHz / 2 ch"));
+        swipe_text(mode, 60, &m); run(20, &m); hrtf_engine_get_params(&p); CHECK(p.bypass && p.layout == HRTF_LAYOUT_STEREO);         // BYPASS 沿用目前的來源
+        CHECK(lv_obj_get_style_opa(alg, 0) == LV_OPA_50);
+        tap_text(mode, &m); tap_text("7.1.4", &m); run(5, &m); hrtf_engine_get_params(&p); CHECK(p.layout == HRTF_LAYOUT_714 && !p.bypass && lv_obj_get_style_opa(alg, 0) == LV_OPA_COVER);
+    }
     tap_text(mode, &m); tap_text("AirPlay", &m); hrtf_engine_get_params(&p); CHECK(p.layout == HRTF_LAYOUT_AIRPLAY && !p.bypass);
     ui_model_t a = m;
-    a.airplay = true; a.playing = false; a.rate = 44100;
+    a.airplay = true; a.playing = false; a.rate = a.out_rate = a.scope_rate = 44100;
     memset(a.in_peak, 0, sizeof(a.in_peak)); memset(a.out_peak, 0, sizeof(a.out_peak));
     a.wifi = (wifi_info_t){ .state = WIFI_ST_SETUP, .ap_ssid = "HRTF-DAC-1A2B", .ap_pass = "k7mq2vxn4p", .ssid = "Example Home 2.4G", .ip = "192.168.1.123", .radio = "2.12.3" };
     a.can_control = false; shot(dir, "wifi_setup", &a);
@@ -324,7 +353,7 @@ int main(int argc, char **argv)
     // 右上角的聲道數：播放時為有聲音的聲道，其餘時候為格式的聲道數
     ui_model_t c = m;
     c.playing = false; run(1, &c); CHECK(status_has("48 kHz / 12 ch"));
-    c.playing = true; c.rate = 44100; run(1, &c); CHECK(status_has("44.1 kHz / 12 ch")); CHECK(status_gap() >= 32);
+    c.playing = true; c.rate = c.out_rate = 44100; run(1, &c); CHECK(status_has("44.1 kHz / 12 ch")); CHECK(status_gap() >= 32);
     memset(c.in_peak + 2, 0, sizeof(c.in_peak) - 2 * sizeof(float));
     run(890, &c); CHECK(status_has("/ 12 ch")); run(20, &c); CHECK(status_has("/ 2 ch"));                  // 安靜 30 秒的聲道不再計入
     memset(c.in_peak, 0, sizeof(c.in_peak)); run(200, &c); CHECK(status_has("/ 2 ch"));                    // 全部安靜時維持
