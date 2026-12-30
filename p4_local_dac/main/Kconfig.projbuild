@@ -1,0 +1,11 @@
+menu "AirPlay"
+    config AIRPLAY_MODEL_ID
+        string "AirPlay model identifier"
+        default "AudioAccessory6,1"
+        help
+            傳送端依此挑選圖示，並可能影響它送出的格式。
+
+    config AIRPLAY_LOG_RTSP_REQUESTS
+        bool "Log every RTSP request and reply"
+        default n
+endmenu

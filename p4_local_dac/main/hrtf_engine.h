@@ -9,6 +9,7 @@
 // 5.1 / 7.1 / 7.1.4 -> 雙耳 HRTF 引擎 (ESP32-P4)
 //   直達音：KEMAR 最小相位 HRIR + 可調頭圍的分數延遲 ITD
 //   早期反射：每道反射以各自入射方向的實測 HRTF 濾波 (0-32 ms，頻域分割卷積)
+//   天花板聲道：前段 10.7 ms (直達 + 最早的反射)，使用含耳廓線索的高處 HRTF
 //   晚期殘響：16 線 FDN，雙耳相干度符合擴散場
 //   LFE：LR4 120 Hz；輸出：前視峰值限幅，全程 32-bit float
 // =============================================================================
@@ -24,6 +25,7 @@ typedef enum {
     HRTF_PROFILE_S3_HD_LARGE,   // KEMAR Ultra-HD Large
     HRTF_PROFILE_S3_SPHERICAL,  // Spherical Hi-Fi Ultra
     HRTF_PROFILE_OVER_EAR,      // 耳罩式耳機：去掉 KEMAR 耳廓細節，由聆聽者自己的耳廓提供；前方喇叭 ±22 度
+    HRTF_PROFILE_OVER_EAR_PLUS, // Over-Ear 改良版：前後差別、較自然的房間、降低前方高度、修正左右喇叭合成的中間聲音
     HRTF_PROFILE_COUNT
 } hrtf_profile_t;
 
@@ -38,12 +40,14 @@ typedef enum {
 typedef enum {
     HRTF_LAYOUT_51 = 0,         // 環繞 110 度
     HRTF_LAYOUT_71,             // 側環繞 90 度 + 後環繞 135 度
-    HRTF_LAYOUT_714,            // 7.1 + 天花板 4 聲道 (試驗：併入同側的前 / 後聲道)
+    HRTF_LAYOUT_714,            // 7.1 + 天花板 4 聲道
+    HRTF_LAYOUT_USB_COUNT,      // 以上為 USB 的格式
+    HRTF_LAYOUT_AIRPLAY = HRTF_LAYOUT_USB_COUNT,    // 立體聲 (FL、FR)，聲音來源改為 AirPlay
     HRTF_LAYOUT_COUNT
 } hrtf_layout_t;
 
 typedef struct {
-    uint8_t layout;             // hrtf_layout_t：同時決定 USB 對電腦宣告的聲道數
+    uint8_t layout;             // hrtf_layout_t：同時決定聲音來源，以及 USB 對電腦宣告的聲道數
     uint8_t profile;            // hrtf_profile_t
     uint8_t room;               // hrtf_room_t
     bool    bypass;             // true = ITU 平面降混 (聲道格式沿用 layout)
@@ -54,6 +58,8 @@ typedef struct {
     float   lfe_db;             // -12 ~ +10 dB (+10 = 電影院 LFE 標準；預設 +6 與 S3 版音量相同)
     float   bass_db, treble_db;                 // -6 ~ +6 dB
     float   volume_db;          // 本機音量 -60 ~ 0 dB (與電腦端音量相乘)
+    // 以下為設定檔第 3 版新增。新欄位一律加在最後，control.c 才能讀取舊版設定
+    float   height_db;          // 前方喇叭直達音在 7 kHz 的增益 -6 ~ +6 dB：愈低，前方聲音的位置愈低 (0 = 演算法原值)
 } hrtf_params_t;
 
 typedef struct {

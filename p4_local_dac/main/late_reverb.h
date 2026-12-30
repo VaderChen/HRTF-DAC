@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 #include "app_config.h"
 
@@ -12,8 +13,10 @@
 void late_reverb_init(void);
 void late_reverb_reset(void);
 
-// rt60：中低頻殘響時間 (秒)；rho0：t=0 的能量密度 (每秒，直達音能量 = 1)；level：額外線性增益
-void late_reverb_config(uint32_t fs, float rt60, float rho0, float level);
+// rt60：中低頻殘響時間 (秒)；rho0：t=0 的能量密度 (每秒，直達音能量 = 1)；level：額外線性增益；hp_hz：高通頻率，0 = 不使用
+void late_reverb_config(uint32_t fs, float rt60, float rho0, float level, float hp_hz);
+
+bool late_reverb_active(void);          // false：已關閉且淡出完畢，不需呼叫 late_reverb_process
 
 // bus：FL, FR, SL, SR 四個注入匯流排；結果累加到 out_l / out_r
 void late_reverb_process(const float bus[4][DSP_BLOCK_FRAMES], float *out_l, float *out_r);

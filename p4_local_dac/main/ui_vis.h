@@ -9,9 +9,10 @@
 typedef enum { VIS_METERS = 0, VIS_SPECTRUM, VIS_WAVE, VIS_FIELD, VIS_PHASE, VIS_COUNT } ui_vis_mode_t;
 
 typedef struct {
-    lv_color_t       track, text, muted, accent, out, top;
+    lv_color_t       card, track, text, muted, accent, out, top;
     const lv_font_t *font;
     const char      *titles[VIS_COUNT];     // VIS_METERS 不使用
+    int32_t          plot_h;                // 圖形區高度 (212 ~ 312)，與電平表相同
 } ui_vis_style_t;
 
 typedef struct {

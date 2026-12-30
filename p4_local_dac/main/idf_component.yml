@@ -1,10 +1,17 @@
 ## ESP-IDF Component Manager 依賴設定
 dependencies:
   idf:
-    version: ">=6.0.1"
+    version: ">=6.1"
   # 板子支援：4.3" 480x800 MIPI-DSI (ST7701) + GT911 觸控 + LVGL
   waveshare/esp32_p4_wifi6_touch_lcd_4_3:
     version: "^1.0.2"
   # USB 2.0 High-Speed UAC2 + CDC (與 std_local_dac 相同版本)
   espressif/tinyusb:
     version: "^0.19.0~3"
+  # AirPlay：透過板上的 ESP32-C6 使用 Wi-Fi (SDIO)
+  espressif/esp_hosted:
+    version: "==3.1.0"
+  espressif/mdns: "^1.14.1"
+  espressif/libsodium: "^1.0.21"
+  # AAC 與 ALAC 解碼 (預先編譯，僅限樂鑫晶片使用)
+  espressif/esp_audio_codec: "^2.7.0"

@@ -1,6 +1,7 @@
 #include "ui_vis.h"
 #include "dsp_port.h"
 #include "hrtf_engine.h"
+#include "ui_decor.h"
 #include "vis_dsp.h"
 
 #include <math.h>
@@ -8,22 +9,24 @@
 #define LEFT        18                  // 圖形區 (卡片座標)，與電平表相同
 #define TOP         40
 #define PLOT_W      412
-#define PLOT_H      212
+#define PLOT_H      s_st.plot_h         // 直式 212、橫式 312，以下尺寸隨之改變
+#define PLOT_H_MAX  312
 #define AXIS_Y      (TOP + PLOT_H + 6)  // 刻度文字
+#define INSET       6                   // 頁面與卡片邊緣的距離
 #define SILENT      1.0e-5f             // -100 dB 以下視為靜音
 
 #define BAR_PITCH   14                  // 頻譜
 #define BAR_W       10
 #define WAVE_X      22                  // 波形：左側留給 L / R 標示
 #define WAVE_W      (PLOT_W - WAVE_X)
-#define LANE_H      100
-#define PHASE_R     104                 // 相位圖半徑
+#define LANE_H      ((PLOT_H - 12) / 2)
+#define PHASE_R     (PLOT_H / 2 - 2)    // 相位圖半徑
 #define PHASE_D     (2 * PHASE_R + 4)
 #define CORR_W      240
 #define FIELD_CX    224                 // 聲場：聆聽者位置與喇叭所在橢圓的半徑
-#define FIELD_CY    172
+#define FIELD_CY    (66 + PLOT_H / 2)
 #define FIELD_RX    180.0f
-#define FIELD_RY    105.0f
+#define FIELD_RY    ((float)(PLOT_H / 2 - 1))
 
 static ui_vis_style_t s_st;
 static uint32_t  s_mode;
@@ -55,6 +58,17 @@ static void spk_xy(int ch, int layout, int32_t *x, int32_t *y)
     const float ry = p.r < 1.0f ? FIELD_RY * 0.75f : FIELD_RY;      // 內圈較圓，避開中央圓點
     *x = FIELD_CX + (int32_t)lroundf(FIELD_RX * p.r * sinf(a));
     *y = FIELD_CY - (int32_t)lroundf(ry * cosf(a));
+}
+
+#define ORBIT       72                  // 每圈的點數
+static lv_point_t s_orbit[2 * ORBIT];   // 外圈、內圈
+static void build_orbit(void)
+{
+    for (int i = 0; i < 2 * ORBIT; i++) {
+        const float a = (float)(i % ORBIT) * 2.0f * (float)M_PI / (float)ORBIT, r = i < ORBIT ? 1.0f : 0.44f;
+        s_orbit[i].x = FIELD_CX + (int32_t)lroundf(FIELD_RX * r * sinf(a));
+        s_orbit[i].y = FIELD_CY - (int32_t)lroundf(FIELD_RY * (i < ORBIT ? 1.0f : 0.75f) * cosf(a));
+    }
 }
 
 static lv_obj_t *text(lv_obj_t *parent, const char *t, lv_color_t color, lv_align_t align, int32_t x, int32_t y)
@@ -106,12 +120,20 @@ static int32_t band_y(float db) { return TOP + (int32_t)lroundf((float)PLOT_H * 
 
 static void draw_spectrum(lv_layer_t *la, const lv_point_t *o)
 {
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.radius = 3;
+    d.bg_grad.dir = LV_GRAD_DIR_VER;
+    d.bg_grad.stops_count = 2;
+    d.bg_grad.stops[0] = (lv_grad_stop_t){ .color = ui_decor_shade(s_st.out, 50), .opa = LV_OPA_COVER, .frac = 0 };
+    d.bg_grad.stops[1] = (lv_grad_stop_t){ .color = lv_color_mix(s_st.out, s_st.card, 150), .opa = LV_OPA_COVER, .frac = 255 };
     for (int db = -20; db > (int)VIS_FLOOR_DB; db -= 20) {
         rect(la, o, LEFT, band_y((float)db), (int32_t)VIS_BANDS * BAR_PITCH - (BAR_PITCH - BAR_W), 1, 0, s_st.track, LV_OPA_COVER);
     }
     for (int32_t b = 0; b < (int32_t)VIS_BANDS; b++) {
         const int32_t x = LEFT + b * BAR_PITCH, y = LV_MIN(band_y(s_band[b]), TOP + PLOT_H - 2);
-        rect(la, o, x, y, BAR_W, TOP + PLOT_H - y, 3, s_st.out, LV_OPA_COVER);
+        const lv_area_t a = { o->x + x, o->y + y, o->x + x + BAR_W - 1, o->y + TOP + PLOT_H - 1 };
+        lv_draw_rect(la, &d, &a);
         const int32_t py = band_y(s_peak[b]) - 4;
         if (py < y - 4) {
             rect(la, o, x, LV_MAX(py, TOP), BAR_W, 2, 0, s_st.text, LV_OPA_COVER);
@@ -142,6 +164,12 @@ static void draw_field(lv_layer_t *la, const lv_point_t *o)
 {
     const int n = (int)hrtf_layout_channels((uint32_t)s_layout);
     int32_t x, y;
+    const lv_color_t orbit = lv_color_mix(s_st.muted, s_st.card, 110);
+    for (int i = 0; i < 2 * ORBIT; i++) {               // 喇叭所在的軌道，以點線表示
+        if (i < ORBIT || n > AUDIO_CH_TFL) {
+            rect(la, o, s_orbit[i].x - 1, s_orbit[i].y - 1, 2, 2, 0, orbit, LV_OPA_COVER);
+        }
+    }
     for (int pass = 0; pass < 2; pass++) {              // 先畫所有光暈，再畫喇叭，標示才不會被蓋住
         for (int c = 0; c < n; c++) {
             const bool top = c >= AUDIO_CH_TFL;
@@ -169,7 +197,7 @@ static void on_draw(lv_event_t *e)
     };
     lv_area_t a;
     lv_obj_get_coords(lv_event_get_target_obj(e), &a);
-    const lv_point_t o = { a.x1, a.y1 };
+    const lv_point_t o = { a.x1 - INSET, a.y1 - INSET };
     fn[(uintptr_t)lv_event_get_user_data(e)](lv_event_get_layer(e), &o);
 }
 
@@ -192,16 +220,22 @@ void ui_vis_create(lv_obj_t *card, const ui_vis_style_t *style)
     static const struct { uint8_t band; const char *t; } freq[] = { { 2, "63" }, { 8, "250" }, { 14, "1k" }, { 20, "4k" }, { 26, "16k" } };
     static const char *const grid[] = { "-20", "-40", "-60" };
     s_st = *style;
+    build_orbit();
     if (!s_x) {
         s_x  = dsp_alloc_big(VIS_FRAMES * sizeof(*s_x));
-        s_px = dsp_alloc_big((size_t)PLOT_W * PLOT_H);
+        s_px = dsp_alloc_big((size_t)PLOT_W * PLOT_H_MAX);
         vis_dsp_init();
         for (uint32_t b = 0; b < VIS_BANDS; b++) s_band[b] = s_peak[b] = VIS_FLOOR_DB;
     }
     for (uint32_t m = VIS_METERS + 1U; m < VIS_COUNT; m++) {
         lv_obj_t *p = s_pg[m] = lv_obj_create(card);
         lv_obj_remove_style_all(p);
-        lv_obj_set_size(p, lv_pct(100), lv_pct(100));
+        // 不透明且避開卡片的框線：動態更新時 LVGL 從這一層畫起，不會重畫卡片與陰影。負的內距使子元件仍以卡片左上角為原點
+        lv_obj_set_pos(p, INSET, INSET);
+        lv_obj_set_size(p, lv_obj_get_style_width(card, 0) - 2 * INSET, lv_obj_get_style_height(card, 0) - 2 * INSET);
+        lv_obj_set_style_pad_all(p, -INSET, 0);
+        lv_obj_set_style_bg_color(p, s_st.card, 0);
+        lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
         lv_obj_remove_flag(p, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);      // 觸控交給卡片
         lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_event_cb(p, on_draw, LV_EVENT_DRAW_MAIN_END, (void *)(uintptr_t)m);
@@ -235,7 +269,7 @@ void ui_vis_create(lv_obj_t *card, const ui_vis_style_t *style)
 
 static void clear_canvas(void)
 {
-    if (s_px) memset(s_px, 0, (size_t)PLOT_W * PLOT_H);
+    if (s_px) memset(s_px, 0, (size_t)PLOT_W * PLOT_H_MAX);
 }
 
 void ui_vis_show(uint32_t mode)
@@ -262,7 +296,7 @@ static void auto_gain(float pk)
 static void update_spectrum(uint32_t rate)
 {
     float db[VIS_BANDS];
-    vis_spectrum((const float (*)[2])s_x, (float)rate, db);
+    vis_spectrum(s_x, (float)rate, db);         // 覆寫 s_x，之後不可再使用
     for (uint32_t b = 0; b < VIS_BANDS; b++) {
         s_band[b] = fminf(fmaxf(db[b], s_band[b] - 2.0f), 0.0f);    // 約 60 dB/s 回落
         if (s_band[b] >= s_peak[b]) {
@@ -304,7 +338,7 @@ static void update_phase(uint32_t rate)
 {
     const uint32_t n = rate / 30U, stride = lv_canvas_get_draw_buf(s_canvas[VIS_PHASE])->header.stride;     // 一個畫面的樣本
     const float (*x)[2] = (const float (*)[2])s_x + VIS_FRAMES - n;
-    for (uint32_t i = 0; i < stride * PLOT_H; i++) {
+    for (uint32_t i = 0, size = stride * (uint32_t)PLOT_H; i < size; i++) {
         s_px[i] = (uint8_t)((s_px[i] * 150U) >> 8);                 // 前面的畫面逐漸淡出
     }
     const float k = 0.5f * s_gain * (float)PHASE_R, cx = (float)PHASE_D * 0.5f, cy = (float)PLOT_H * 0.5f;

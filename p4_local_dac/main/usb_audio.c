@@ -8,6 +8,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "tusb.h"
+#include "audio_input.h"
 #include "hrtf_engine.h"
 
 static const char *TAG = "usb";
@@ -24,7 +25,7 @@ static ring_t *s_ring;
 static _Atomic uint8_t  s_layout;
 static _Atomic bool     s_switching;
 static _Atomic uint32_t s_rate = AUDIO_RATE_DEFAULT;
-static _Atomic bool     s_streaming;
+static _Atomic bool     s_streaming, s_enabled = true;
 static _Atomic uint32_t s_packets, s_bad;
 static int16_t s_vol_256;          // 電腦與板子共用同一個音量
 static bool    s_mute;
@@ -33,11 +34,6 @@ static bool    s_mute;
 #define NOTIFY_MUTE   2U
 static _Atomic uint32_t s_notify;   // 尚未通知電腦的項目
 static _Atomic uint32_t s_vol_sent, s_vol_read;
-
-static void apply_volume(void)
-{
-    hrtf_engine_set_host_volume((float)s_vol_256 / 256.0f, s_mute || s_vol_256 <= VOL_MIN_256);
-}
 
 // UAC2 中斷訊息：告訴電腦音量或靜音已改變，電腦會再讀取新的數值
 static void notify_host(void)
@@ -79,7 +75,7 @@ void usb_audio_set_volume(float db)
         s_mute = false;
         item |= NOTIFY_MUTE;
     }
-    apply_volume();
+    audio_input_apply_volume();
     atomic_fetch_or(&s_notify, item);
     notify_host();
 }
@@ -146,12 +142,12 @@ bool tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p
     }
     if (req->bEntityID == UAC_ENTITY_FEATURE && req->bControlSelector == AUDIO_FU_CTRL_MUTE && req->wLength == 1) {
         s_mute = buf[0] != 0;
-        apply_volume();
+        audio_input_apply_volume();
         return true;
     }
     if (req->bEntityID == UAC_ENTITY_FEATURE && req->bControlSelector == AUDIO_FU_CTRL_VOLUME && req->wLength == 2) {
         memcpy(&s_vol_256, buf, 2);
-        apply_volume();
+        audio_input_apply_volume();
         return true;
     }
     return false;
@@ -180,19 +176,23 @@ bool IRAM_ATTR tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes, uint8_t f
     (void)ep_out;
     (void)alt;
     // USB 順序 -> 內部順序 (FL FR FC LFE SL SR BL BR TFL TFR TBL TBR)
-    static const DRAM_ATTR uint8_t map[HRTF_LAYOUT_COUNT][UAC_MAX_CHANNELS] = {
+    static const DRAM_ATTR uint8_t map[HRTF_LAYOUT_USB_COUNT][UAC_MAX_CHANNELS] = {
         { AUDIO_CH_FL, AUDIO_CH_FR, AUDIO_CH_FC, AUDIO_CH_LFE, AUDIO_CH_SL, AUDIO_CH_SR },
         { AUDIO_CH_FL, AUDIO_CH_FR, AUDIO_CH_FC, AUDIO_CH_LFE, AUDIO_CH_BL, AUDIO_CH_BR, AUDIO_CH_SL, AUDIO_CH_SR },
         { AUDIO_CH_FL, AUDIO_CH_FR, AUDIO_CH_FC, AUDIO_CH_LFE, AUDIO_CH_BL, AUDIO_CH_BR, AUDIO_CH_SL, AUDIO_CH_SR,
           AUDIO_CH_TFL, AUDIO_CH_TFR, AUDIO_CH_TBL, AUDIO_CH_TBR },
     };
-    static const DRAM_ATTR uint8_t channels[HRTF_LAYOUT_COUNT] = { 6, 8, 12 };
+    static const DRAM_ATTR uint8_t channels[HRTF_LAYOUT_USB_COUNT] = { 6, 8, 12 };
     static int32_t buf[CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX / 4];
     static int32_t frames[UAC_EP_SIZE(UAC_MAX_CHANNELS) / 24 + 1][AUDIO_IN_CHANNELS];
     const uint8_t layout = atomic_load_explicit(&s_layout, memory_order_relaxed);
     const uint32_t ch = channels[layout], frame_bytes = ch * UAC_BYTES_PER_SAMPLE;
 
     atomic_fetch_add_explicit(&s_packets, 1U, memory_order_relaxed);
+    if (!atomic_load_explicit(&s_enabled, memory_order_relaxed)) {
+        tud_audio_clear_ep_out_ff();
+        return true;
+    }
     if (n_bytes % frame_bytes) {            // 封包不完整會造成聲道錯位，整包丟棄
         atomic_fetch_add_explicit(&s_bad, 1U, memory_order_relaxed);
         tud_audio_clear_ep_out_ff();
@@ -278,13 +278,13 @@ void usb_audio_poll_layout(uint8_t want)
 }
 
 uint8_t usb_audio_layout(void) { return atomic_load(&s_layout); }
+void    usb_audio_set_enabled(bool on) { atomic_store(&s_enabled, on); }
 
 void usb_audio_start(ring_t *ring, uint8_t layout)
 {
     s_ring = ring;
     atomic_store(&s_layout, layout);
     usb_descriptors_set_layout(layout);
-    apply_volume();
     xTaskCreatePinnedToCore(usb_task, "usb", USB_TASK_STACK_SIZE, NULL, USB_TASK_PRIORITY, NULL, USB_TASK_CORE);
 }
 

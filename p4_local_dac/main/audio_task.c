@@ -8,9 +8,9 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "audio_input.h"
 #include "hrtf_engine.h"
 #include "resampler.h"
-#include "usb_audio.h"
 
 static const char *TAG = "audio";
 
@@ -69,7 +69,7 @@ static bool selftest_fill(int32_t in[][AUDIO_IN_CHANNELS], uint32_t *pos, uint32
 {
     static const float freq[AUDIO_IN_CHANNELS] = { 440.0f, 554.4f, 659.3f, 60.0f, 392.0f, 493.9f, 349.2f, 466.2f,
                                                     523.3f, 587.3f, 698.5f, 784.0f };
-    const uint32_t channels = hrtf_layout_channels(usb_audio_layout());
+    const uint32_t channels = hrtf_layout_channels(audio_input_layout());
     const uint32_t slot = fs, on = fs * 8U / 10U, fade = fs / 100U;
     memset(in, 0, sizeof(int32_t) * AUDIO_IN_CHANNELS * B);
     for (uint32_t n = 0; n < B; n++, (*pos)++) {
@@ -96,7 +96,7 @@ static void audio_task(void *arg)
     static int32_t out[RS_MAX_OUT_FRAMES * 2];
     static resampler_t rs;
 
-    uint32_t fs = usb_audio_rate();
+    uint32_t fs = audio_input_rate();
     i2s_start(fs);
     atomic_store(&s_rate, fs);
     rs_reset(&rs, (float)RING_BUF_PREFILL_FRAMES);
@@ -108,7 +108,7 @@ static void audio_task(void *arg)
 
     for (;;) {
         // --- 主機切換取樣率 ---
-        const uint32_t want = usb_audio_rate();
+        const uint32_t want = audio_input_rate();
         if (want != fs) {
             fs = want;
             i2s_start(fs);
@@ -131,7 +131,7 @@ static void audio_task(void *arg)
             rs_update(&rs, level);
             if (ring_read(s_ring, in, B) < B) {
                 playing = false;            // 主機停止送資料：以靜音收尾，殘響自然衰減
-                if (usb_audio_streaming()) {
+                if (audio_input_streaming()) {
                     atomic_fetch_add(&s_underruns, 1U);
                 }
             }

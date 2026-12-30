@@ -16,7 +16,7 @@ int main(int argc, char **argv)
     hrtf_params_t p; hrtf_params_default(&p);
     p.profile = (uint8_t)atoi(argv[2]); p.room = (uint8_t)atoi(argv[3]); p.bypass = atoi(argv[4]) != 0;
     const int ch = argc > 5 ? atoi(argv[5]) : 6;
-    static const int map[HRTF_LAYOUT_COUNT][12] = { { 0, 1, 2, 3, 4, 5 }, { 0, 1, 2, 3, 6, 7, 4, 5 }, { 0, 1, 2, 3, 6, 7, 4, 5, 8, 9, 10, 11 } };
+    static const int map[HRTF_LAYOUT_USB_COUNT][12] = { { 0, 1, 2, 3, 4, 5 }, { 0, 1, 2, 3, 6, 7, 4, 5 }, { 0, 1, 2, 3, 6, 7, 4, 5, 8, 9, 10, 11 } };
     p.layout = (ch == 12) ? HRTF_LAYOUT_714 : (ch == 8) ? HRTF_LAYOUT_71 : HRTF_LAYOUT_51;
     hrtf_engine_set_params(&p);
     if (!hrtf_engine_init(blob, (size_t)len, 48000)) return 1;

@@ -28,10 +28,16 @@
 
 // --- DSP 區塊：128 樣本 (48 kHz 為 2.67 ms) ---
 #define DSP_BLOCK_FRAMES            128U
-#define HRTF_DIR_CHANNELS           7U      // FL, FR, FC, SL, SR, BL, BR (LFE 走獨立低通)
-#define HRTF_DATA_CHANNELS          9U      // BRIR 資料：前 5 個為 5.1，另加 7.1 的 SL, SR, BL, BR
+#define HRTF_EAR_CHANNELS           7U      // 耳朵高度：FL, FR, FC, SL, SR, BL, BR (LFE 走獨立低通)
+#define HRTF_TOP_CHANNELS           4U      // 天花板：TFL, TFR, TBL, TBR
+#define HRTF_DIR_CHANNELS           (HRTF_EAR_CHANNELS + HRTF_TOP_CHANNELS)
+#define HRTF_DATA_CHANNELS          9U      // BRIR 資料：前 5 個為 5.1，另加 7.1 的 SL, SR, BL, BR；天花板接在後面
 #define HRTF_IR_TAPS                1536U   // BRIR 長度 (直達 + 早期反射)，之後由 FDN 接手
 #define HRTF_IR_PARTS               (HRTF_IR_TAPS / DSP_BLOCK_FRAMES)
+// 7.1.4：側 / 後聲道縮短為 8 段，空出的 4 段給天花板聲道，記憶體與運算量維持和 7.1 相同
+#define HRTF_TOP_PARTS              4U
+#define HRTF_SURR_PARTS_714         (HRTF_IR_PARTS - HRTF_TOP_PARTS)
+#define HRTF_TOP_TAPS               (HRTF_TOP_PARTS * DSP_BLOCK_FRAMES)
 
 // --- USB -> DSP 環形緩衝區 (2 的冪次) ---
 #define RING_BUF_CAPACITY_FRAMES    1024U
@@ -60,3 +66,4 @@
 #define CTRL_TASK_STACK_SIZE        12288
 #define UI_TASK_CORE                0
 #define UI_TASK_PRIORITY            4
+#define ROTATE_TASK_STACK_SIZE      8192    // 換方向時重建畫面，完成後釋放

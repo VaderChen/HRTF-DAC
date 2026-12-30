@@ -34,6 +34,9 @@ static inline void *dsp_alloc_fast(size_t bytes) { return calloc(1, bytes); }
 static inline void *dsp_alloc_big(size_t bytes)  { return calloc(1, bytes); }
 #endif
 
+// 多處呼叫的小迴圈：不要在每個呼叫處各展開一份 (IRAM 佔用內部記憶體)
+#define DSP_SHARED              DSP_HOT __attribute__((noinline))
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif

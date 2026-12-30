@@ -5,7 +5,7 @@
 #include <string.h>
 #include "app_config.h"
 
-// SPSC 無鎖環形緩衝區：生產者 = USB ISR (Core 0)，消費者 = DSP 任務 (Core 1)
+// SPSC 無鎖環形緩衝區：生產者 = USB ISR 或 AirPlay 播放任務 (都在 Core 0，同時只有一個)，消費者 = DSP 任務 (Core 1)
 _Static_assert((RING_BUF_CAPACITY_FRAMES & (RING_BUF_CAPACITY_FRAMES - 1U)) == 0, "capacity must be a power of two");
 
 typedef struct {

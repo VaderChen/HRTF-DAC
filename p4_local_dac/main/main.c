@@ -1,12 +1,12 @@
-// ESP32-P4-WIFI6-Touch-LCD-4.3 + GY-PCM5102：USB 5.1 / 7.1 -> 雙耳 HRTF -> 32-bit I2S
+// ESP32-P4-WIFI6-Touch-LCD-4.3 + GY-PCM5102：USB 5.1 / 7.1 或 AirPlay 立體聲 -> 雙耳 HRTF -> 32-bit I2S
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "audio_input.h"
 #include "audio_task.h"
 #include "control.h"
 #include "hrtf_engine.h"
 #include "ui.h"
-#include "usb_audio.h"
 
 static const char *TAG = "main";
 
@@ -30,7 +30,7 @@ void app_main(void)
     audio_task_start(&s_ring);
     hrtf_params_t p;
     hrtf_engine_get_params(&p);
-    usb_audio_start(&s_ring, p.layout);
+    audio_input_start(&s_ring, p.layout);
     control_start();
     ui_start();             // 畫面最後啟動：即使螢幕初始化失敗，聲音仍可運作
 }

@@ -1,0 +1,7 @@
+/* 空白替代檔：專案沒有附上 fairplay_tables.c 時，由 p4_local_dac/CMakeLists.txt 複製過去，讓韌體仍可編譯。
+ * 內容全為 0，不含任何 Apple 的資料；USB 功能不受影響，但 iPhone、iPad、Mac 會拒絕 AirPlay 連線。
+ * 說明見 README 的「AirPlay」一節。FAIRPLAY_TABLES_STUB */
+#include "fairplay_tables.h"
+
+const uint8_t fp_setup_replies[FP_SETUP_MODES][FP_SETUP_REPLY_LEN] = { { 0 } };
+const uint8_t fp_setup_header[FP_SETUP_HEADER_LEN] = { 0 };

@@ -31,10 +31,11 @@
 | :--- | :--- | :--- |
 | 보드 | Arduino Nano ESP32 | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 |
 | USB 입력 | 5.1, 16-bit / 44.1 kHz | 5.1 / 7.1 전환, 24-bit / 44.1, 48 kHz |
-| HRTF 필터 | 최대 224 taps, 5개 모델 | 1536 taps(초기 반사 포함), 7개 프로파일 |
+| AirPlay | 없음 | 스테레오 (온보드 Wi-Fi, 실제 하드웨어에서는 미확인. Apple 호환 파일 1개는 직접 준비해야 함, P4 README 참조) |
+| HRTF 필터 | 최대 224 taps, 5개 모델 | 1536 taps(초기 반사 포함), 9개 프로파일 |
 | 화면 | 128×64 OLED (선택) | 4.3인치 터치스크린 (보드 내장) |
 | DAC | PCM5102A 또는 DAC 없이 PDM 직접 출력 | PCM5102A |
-| 빌드 도구 | PlatformIO 또는 ESP-IDF | ESP-IDF 6.0.1 이상 |
+| 빌드 도구 | PlatformIO 또는 ESP-IDF | ESP-IDF 6.1 이상 |
 
 ```bash
 ./build.sh                    # 대화형 메뉴에서 버전과 동작 선택

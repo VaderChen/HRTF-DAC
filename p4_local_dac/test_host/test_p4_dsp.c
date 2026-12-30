@@ -1,11 +1,12 @@
 // P4 版 DSP 主機端測試。於 p4_local_dac 目錄執行：
-//   cc -O2 -std=gnu11 -Imain test_host/test_p4_dsp.c main/{fft_conv,late_reverb,resampler,brir_data,hrtf_engine,vis_dsp}.c -lm -o /tmp/test_p4 && /tmp/test_p4 main/brir_data.bin
+//   cc -O2 -std=gnu11 -Imain test_host/test_p4_dsp.c main/{fft_conv,late_reverb,resampler,brir_data,hrtf_engine,center_eq,vis_dsp}.c -lm -o /tmp/test_p4 && /tmp/test_p4 main/brir_data.bin
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "brir_data.h"
+#include "center_eq.h"
 #include "dsp_port.h"
 #include "fft_conv.h"
 #include "hrtf_engine.h"
@@ -62,9 +63,12 @@ static void test_conv(void)
     fc_bank_t *bank = calloc(1, sizeof(*bank));
     fc_view_t view[FC_SRC];
     fc_set_sources(FC_SRC);
-    for (uint32_t c = 0; c < FC_SRC; c++) view[c] = (fc_view_t){ bank->h[c], FC_PARTS };
+    // 與 7.1.4 的配置相同：前三聲道 12 段；側 / 後 8 段，同一位置的最後 4 段給天花板聲道
     for (uint32_t c = 0; c < FC_SRC; c++) {
-        for (int e = 0; e < 2; e++) { for (uint32_t i = 0; i < HRTF_IR_TAPS; i++) h[c][e][i] = rnd() * 0.05f; fc_bank_set(bank, c, e, h[c][e]); }
+        const uint32_t slot = (c < FC_SLOTS) ? c : c - 4U, first = (c < FC_SLOTS) ? 0U : HRTF_SURR_PARTS_714;
+        const uint32_t parts = (c < 3U) ? FC_PARTS : (c < FC_SLOTS) ? HRTF_SURR_PARTS_714 : FC_TOP_PARTS;
+        view[c] = (fc_view_t){ &bank->h[slot][first], parts };
+        for (int e = 0; e < 2; e++) { for (uint32_t i = 0; i < parts * B; i++) h[c][e][i] = rnd() * 0.05f; fc_bank_set(bank, slot, first, parts, e, h[c][e]); }
         for (int i = 0; i < BL * (int)B; i++) in[c][i] = rnd();
     }
     for (int b = 0; b < BL; b++) {
@@ -79,7 +83,7 @@ static void test_conv(void)
         e2 += (l - ol[n]) * (l - ol[n]) + (r - or_[n]) * (r - or_[n]); s2 += l * l + r * r;
     }
     double snr = 10 * log10(s2 / e2);
-    CHECK(snr > 110, "14 x 1536-tap 分割卷積對時域直接卷積 SNR %.1f dB", snr);
+    CHECK(snr > 110, "7.1.4 配置 (22 條濾波器) 分割卷積對時域直接卷積 SNR %.1f dB", snr);
 }
 
 static void test_reverb(void)
@@ -88,7 +92,7 @@ static void test_reverb(void)
     const uint32_t fs = 48000;
     const float rt = 0.6f, rho = 20.0f;
     late_reverb_init();
-    late_reverb_config(fs, rt, rho, 1.0f);
+    late_reverb_config(fs, rt, rho, 1.0f, 0.0f);
     static float z[4][B], l[48000 + B], r[48000 + B];
     memset(z, 0, sizeof(z));
     for (int b = 0; b < 400; b++) { float a[B] = {0}, c[B] = {0}; late_reverb_process((const float (*)[B])z, a, c); }   // 增益就位
@@ -187,9 +191,57 @@ static void engine_ir(int ch, float *l, float *r, int blocks)
     for (int i = 0; i < blocks * (int)B; i++) { l[i] *= 4.0f; r[i] *= 4.0f; }       // 補回 0.5 輸入與 -6 dB headroom
 }
 
+static double tone_db(const float *x, int n, double hz)
+{
+    double re = 0, im = 0;
+    for (int i = 0; i < n; i++) { re += x[i] * cos(2 * M_PI * hz / 48000 * i); im -= x[i] * sin(2 * M_PI * hz / 48000 * i); }
+    return 10 * log10(re * re + im * im + 1e-20);
+}
+
+// 中間聲音修正：以噪音量測單一頻率的增益
+static double center_gain(const center_eq_info_t *info, float hz, float left_only, bool on, float *side_db)
+{
+    static float l[B], r[B];
+    center_eq_config(48000, info, 1.0f); center_eq_reset();
+    double c[2] = {0}, s[2] = {0}, in = 0, c2 = 0, s2 = 0; long n = 0;
+    for (int b = 0; b < 4000; b++) {
+        for (uint32_t i = 0; i < B; i++, n++) {
+            const double x = 0.1 * sin(2 * M_PI * hz / 48000 * n), y = left_only * 0.1 * sin(2 * M_PI * hz * 1.03 / 48000 * n);    // 共同成分與只在左邊的成分
+            l[i] = (float)(x + y); r[i] = (float)x;
+        }
+        center_eq_process(l, r, on);
+        if (b < 2000) continue;
+        for (uint32_t i = 0; i < B; i++) {
+            const double w = 2 * M_PI * hz / 48000 * (double)(n - B + i), v = w * 1.03;
+            c[0] += r[i] * cos(w); s[0] += r[i] * sin(w); in += 0.1 * sin(w) * sin(w);
+            c2 += l[i] * cos(v); s2 += l[i] * sin(v); c[1] += r[i] * cos(v); s[1] += r[i] * sin(v);
+        }
+    }
+    if (side_db) *side_db = (float)(10 * log10((c[1] * c[1] + s[1] * s[1] + 1e-12) / (c2 * c2 + s2 * s2)));        // 只在左邊的聲音漏到右聲道的量
+    return 20 * log10(hypot(c[0], s[0]) / in);
+}
+
+static void test_center(void)
+{
+    printf("4. 中間聲音修正\n");
+    const center_eq_info_t on = { 800, -2.7f, 2500, 2.0f, 5.5f }, off = { 800, 0, 2500, 2.0f, 0 };
+    const double g0 = center_gain(&on, 60, 0, true, NULL), g1 = center_gain(&on, 2500, 0, true, NULL);
+    CHECK(fabs(g0 + 2.7) < 0.15 && fabs(g1 - 5.3) < 0.4, "左右相同：60 Hz %+.2f dB、2.5 kHz %+.2f dB", g0, g1);
+    float leak;
+    const double g2 = center_gain(&on, 2500, 1.0f, true, &leak);
+    CHECK(g2 > 3.0 && leak < -30, "加上同音量、只在左邊的聲音：中間仍修正 %+.2f dB，左邊的聲音漏到右聲道 %.0f dB", g2, leak);
+    static float l[B], r[B], x[B], y[B]; double e = 0;
+    center_eq_config(48000, &on, 1.0f); center_eq_reset();
+    for (int b = 0; b < 500; b++) { for (uint32_t i = 0; i < B; i++) { l[i] = x[i] = rnd(); r[i] = 0; } center_eq_process(l, r, true); for (uint32_t i = 0; i < B; i++) e = fmax(e, fmax(fabs(l[i] - x[i]), fabs(r[i]))); }
+    CHECK(e < 1e-12, "只有左聲道時完全不變 (最大差異 %.1e)", e);
+    for (int b = 0; b < 500; b++) { for (uint32_t i = 0; i < B; i++) { l[i] = x[i] = rnd(); r[i] = y[i] = -x[i]; } center_eq_process(l, r, true); for (uint32_t i = 0; b > 400 && i < B; i++) e = fmax(e, fmax(fabs(l[i] - x[i]), fabs(r[i] - y[i]))); }
+    CHECK(e < 1e-6, "左右反相時不修正 (最大差異 %.1e)", e);
+    CHECK(fabs(center_gain(&on, 2500, 0, false, NULL)) < 1e-3 && fabs(center_gain(&off, 2500, 0, true, NULL)) < 1e-3, "BYPASS 或增益為 0 dB 時不變");
+}
+
 static void test_engine(const uint8_t *blob, size_t len, const char *dump)
 {
-    printf("4. HRTF 引擎\n");
+    printf("5. HRTF 引擎\n");
     CHECK(hrtf_engine_init(blob, len, 48000), "BRIR 資料載入與初始化");
     hrtf_params_t p; hrtf_params_default(&p);
 
@@ -219,18 +271,59 @@ static void test_engine(const uint8_t *blob, size_t len, const char *dump)
     double e51 = 0; for (int i = 0; i < 32 * (int)B; i++) e51 += a[0][i] * a[0][i] + a[1][i] * a[1][i];
     CHECK(fabs(e51 - er71[1]) > 1e-4 && e51 > 0.3, "切回 5.1 後 SL 改用 110 度濾波 (能量 %.2f)", e51);
 
-    // 7.1.4：天花板聲道以 -3 dB 併入同側聲道，其餘聲道與 7.1 相同
+    // 7.1.4：天花板聲道有自己的濾波器，左右鏡像；前方聲道與 7.1 完全相同；bypass 時以 -3 dB 併入同側聲道
     static const int top[4][2] = { { AUDIO_CH_TFL, AUDIO_CH_FL }, { AUDIO_CH_TFR, AUDIO_CH_FR }, { AUDIO_CH_TBL, AUDIO_CH_BL }, { AUDIO_CH_TBR, AUDIO_CH_BR } };
+    static float hold[AUDIO_IN_CHANNELS], t[4][2][32 * B]; int own = 1;
     p.layout = HRTF_LAYOUT_714; hrtf_engine_set_params(&p); settle();
-    static float hold[AUDIO_IN_CHANNELS]; int own = 1;
-    d = 0;
+    double et[4];
     for (int k = 0; k < 4; k++) {
-        run_silence(60); engine_ir(top[k][1], b[0], b[1], 32); run_silence(60); hrtf_engine_read_input_hold(hold);
-        engine_ir(top[k][0], a[0], a[1], 32); hrtf_engine_read_input_hold(hold);
+        run_silence(60); hrtf_engine_read_input_hold(hold);
+        engine_ir(top[k][0], t[k][0], t[k][1], 32); hrtf_engine_read_input_hold(hold);
         for (int c = 0; c < (int)AUDIO_IN_CHANNELS; c++) own &= (hold[c] > 0.4f) == (c == top[k][0]);
+        et[k] = 0; for (int i = 0; i < 32 * (int)B; i++) et[k] += t[k][0][i] * t[k][0][i] + t[k][1][i] * t[k][1][i];
+    }
+    d = 0; for (int k = 0; k < 4; k += 2) for (int i = 0; i < 32 * (int)B; i++) d = fmax(d, fmax(fabs(t[k][0][i] - t[k + 1][1][i]), fabs(t[k][1][i] - t[k + 1][0][i])));
+    CHECK(d < 1e-4 && own && et[0] > 0.3 && et[0] < 3 && et[2] > 0.3 && et[2] < 3, "7.1.4 天花板聲道左右鏡像最大差異 %.1e，能量前 %.2f、後 %.2f，電平各自獨立", d, et[0], et[2]);
+    run_silence(60); engine_ir(AUDIO_CH_FL, a[0], a[1], 32);
+    double diff = 0; for (int i = 0; i < 32 * (int)B; i++) diff += pow(t[0][0][i] - 0.7071 * a[0][i], 2);
+    CHECK(diff > 0.05, "天花板前左與前左的濾波器不同 (差異能量 %.2f)", diff);
+    p.room = HRTF_ROOM_STUDIO; d = 0;
+    for (int k = 0; k < 2; k++) {                       // 0：7.1，1：7.1.4
+        p.layout = k ? HRTF_LAYOUT_714 : HRTF_LAYOUT_71; hrtf_engine_set_params(&p); settle();
+        engine_ir(AUDIO_CH_FC, k ? b[0] : a[0], k ? b[1] : a[1], 32);
+    }
+    for (int e = 0; e < 2; e++) for (int i = 0; i < 32 * (int)B; i++) d = fmax(d, fabs(a[e][i] - b[e][i]));
+    CHECK(d < 1e-6, "有房間時，前方聲道在 7.1 與 7.1.4 的響應相同 (差 %.1e)", d);
+    p.room = HRTF_ROOM_OFF; p.bypass = true; hrtf_engine_set_params(&p); settle(); d = 0;
+    for (int k = 0; k < 4; k++) {
+        run_silence(60); engine_ir(top[k][1], b[0], b[1], 32); run_silence(60); engine_ir(top[k][0], a[0], a[1], 32);
         for (int e = 0; e < 2; e++) for (int i = 0; i < 32 * (int)B; i++) d = fmax(d, fabs(a[e][i] - 0.70710678 * b[e][i]));
     }
-    CHECK(d < 1e-4 && own, "7.1.4 天花板聲道併入同側聲道，最大差異 %.1e，電平各自獨立", d);
+    CHECK(d < 1e-6, "BYPASS：天花板聲道以 -3 dB 併入同側聲道，最大差異 %.1e", d);
+    p.bypass = false;
+
+    // 前方高度：只改變前方三聲道在 7 kHz 附近的直達音
+    p.layout = HRTF_LAYOUT_71; double g7[2][2], g1[2];
+    for (int k = 0; k < 2; k++) {
+        p.height_db = k ? -6.0f : 0.0f; hrtf_engine_set_params(&p); settle();
+        for (int c = 0; c < 2; c++) { run_silence(60); engine_ir(c ? AUDIO_CH_SL : AUDIO_CH_FC, a[0], a[1], 32); g7[k][c] = tone_db(a[0], 32 * B, 7000); if (!c) g1[k] = tone_db(a[0], 32 * B, 1000); }
+    }
+    p.height_db = 0;
+    CHECK(fabs(g7[1][0] - g7[0][0] + 6) < 0.2 && fabs(g1[1] - g1[0]) < 0.1 && fabs(g7[1][1] - g7[0][1]) < 1e-3,
+          "前方高度 -6 dB：FC 在 7 kHz 變化 %.2f dB、1 kHz %.2f dB，SL 不變", g7[1][0] - g7[0][0], g1[1] - g1[0]);
+
+    // AirPlay：只用前方兩個聲道，結果與 5.1 的 FL / FR 相同；其他聲道的資料不會進入運算
+    d = 0;
+    for (int k = 0; k < 2; k++) {
+        p.layout = HRTF_LAYOUT_51; hrtf_engine_set_params(&p); settle();
+        engine_ir(pair[0][k], a[0], a[1], 32);
+        p.layout = HRTF_LAYOUT_AIRPLAY; hrtf_engine_set_params(&p); settle();
+        engine_ir(pair[0][k], b[0], b[1], 32);
+        for (int e = 0; e < 2; e++) for (int i = 0; i < 32 * (int)B; i++) d = fmax(d, fabs(a[e][i] - b[e][i]));
+    }
+    run_silence(60); engine_ir(AUDIO_CH_FC, a[0], a[1], 32);
+    double e_fc = 0; for (int i = 0; i < 32 * (int)B; i++) e_fc += a[0][i] * a[0][i] + a[1][i] * a[1][i];
+    CHECK(d < 1e-4 && e_fc < 1e-9, "AirPlay 立體聲與 5.1 前方聲道最大差異 %.1e，中央聲道能量 %.1e", d, e_fc);
 
     // 各種濾波器：左右對稱、響度一致 (7.1，含房間)
     p.layout = HRTF_LAYOUT_71;
@@ -256,7 +349,7 @@ static void test_engine(const uint8_t *blob, size_t len, const char *dump)
     double phase = 0, prev[2] = {0}, dmax = 0; int first = 1;
     for (int blk = 0; blk < 4000; blk++) {
         if (blk % 200 == 100) {
-            int s = blk / 200; p.layout = (s / 3) % HRTF_LAYOUT_COUNT; p.profile = s % HRTF_PROFILE_COUNT; p.room = (s / 2) % 4; p.head_cm = 52 + s % 11; p.bypass = (s % 5) == 4; p.width = 1.0f + 0.1f * (s % 3); p.volume_db = -(float)(s % 4) * 3;
+            int s = blk / 200; p.layout = (s / 3) % HRTF_LAYOUT_COUNT; p.profile = s % HRTF_PROFILE_COUNT; p.room = (s / 2) % 4; p.head_cm = 52 + s % 11; p.height_db = (float)(s % 5) * 3 - 6; p.bypass = (s % 5) == 4; p.width = 1.0f + 0.1f * (s % 3); p.volume_db = -(float)(s % 4) * 3;
             hrtf_engine_set_params(&p);
         }
         hrtf_engine_service();
@@ -264,8 +357,8 @@ static void test_engine(const uint8_t *blob, size_t len, const char *dump)
         hrtf_engine_process(s_in, s_l, s_r);
         for (uint32_t n = 0; n < B; n++) { if (!first) dmax = fmax(dmax, fmax(fabs(s_l[n] - prev[0]), fabs(s_r[n] - prev[1]))); prev[0] = s_l[n]; prev[1] = s_r[n]; first = 0; }
     }
-    // 最大合法斜率：七聲道加上 -3 dB 的四個天花板聲道 0.14 同相、每聲道雙耳增益 < 2.6、headroom 0.5
-    CHECK(dmax < 0.14 * 9.83 * 2.6 * 0.5 * 2 * M_PI * 1000 / 48000, "播放中切換 20 次設定，相鄰樣本最大跳動 %.4f", dmax);
+    // 最大合法斜率：十一個聲道 0.14 同相、每聲道雙耳增益 < 2.6、headroom 0.5
+    CHECK(dmax < 0.14 * 11 * 2.6 * 0.5 * 2 * M_PI * 1000 / 48000, "播放中切換 20 次設定，相鄰樣本最大跳動 %.4f", dmax);
 
     // 限幅器：全部聲道滿刻度
     hrtf_params_default(&p); p.layout = HRTF_LAYOUT_714; p.room = HRTF_ROOM_CINEMA; p.bass_db = 6; hrtf_engine_set_params(&p); settle(); hrtf_engine_read_meters(&m);
@@ -294,6 +387,34 @@ static void test_engine(const uint8_t *blob, size_t len, const char *dump)
     double e = 0; for (int i = 0; i < 32 * (int)B; i++) e += a[0][i] * a[0][i];
     CHECK(e > 0.2 && e < 4, "切換 44.1 kHz 後 FC 能量 %.2f", e);
 
+    // 兩種取樣率的音量相同：每個 Profile、每隻耳朵，100 Hz ~ 10 kHz 的平均能量
+    static const int lev_ch[5] = { AUDIO_CH_FL, AUDIO_CH_FC, AUDIO_CH_SL, AUDIO_CH_BL, AUDIO_CH_TFL };
+    static double lev[2][2][HRTF_PROFILE_COUNT][5][2];
+    hrtf_params_default(&p); p.layout = HRTF_LAYOUT_714;
+    for (int s = 0; s < 2; s++) {
+        hrtf_engine_set_rate(s ? 48000 : 44100);
+        for (int rm = 0; rm < 2; rm++) for (int pr = 0; pr < HRTF_PROFILE_COUNT; pr++) {
+            p.room = rm ? HRTF_ROOM_STUDIO : HRTF_ROOM_OFF; p.profile = pr; hrtf_engine_set_params(&p); settle();
+            for (int c = 0; c < 5; c++) {
+                run_silence(100); engine_ir(lev_ch[c], a[0], a[1], 32);
+                for (int ear = 0; ear < 2; ear++) {
+                    lev[s][rm][pr][c][ear] = 0;
+                    for (int k = 0; k < 240; k++) lev[s][rm][pr][c][ear] += pow(10, tone_db(a[ear], 32 * B, 100 * pow(100, k / 239.0) * (s ? 1.0 : 48000.0 / 44100)) / 10) / 240;
+                }
+            }
+        }
+    }
+    double lev_d[2] = { 0, 0 };         // 晚期殘響在兩種取樣率是不同的隨機序列，單一聲道的量測會抖動，因此有房間時比較各聲道的總能量
+    for (int pr = 0; pr < HRTF_PROFILE_COUNT; pr++) {
+        double sum[2] = { 0, 0 };
+        for (int c = 0; c < 5; c++) for (int ear = 0; ear < 2; ear++) {
+            lev_d[0] = fmax(lev_d[0], fabs(10 * log10(lev[1][0][pr][c][ear] / lev[0][0][pr][c][ear])));
+            sum[0] += lev[0][1][pr][c][ear]; sum[1] += lev[1][1][pr][c][ear];
+        }
+        lev_d[1] = fmax(lev_d[1], fabs(10 * log10(sum[1] / sum[0])));
+    }
+    CHECK(lev_d[0] < 0.25 && lev_d[1] < 0.25, "44.1 與 48 kHz 音量相同：無房間時每隻耳朵最大差 %.2f dB，Studio 總能量最大差 %.2f dB", lev_d[0], lev_d[1]);
+
     if (dump) {        // 供 Python 分析：[profile][room][ch 0..5][ear][16384]
         FILE *f = fopen(dump, "wb");
         hrtf_engine_set_rate(48000);
@@ -308,7 +429,7 @@ static void test_engine(const uint8_t *blob, size_t len, const char *dump)
 
 static void test_vis(void)
 {
-    printf("5. 視覺化分析\n");
+    printf("6. 視覺化分析\n");
     static float x[VIS_FRAMES][2], a[VIS_FRAMES][2], b[VIS_FRAMES][2];
     float db[VIS_BANDS], worst = 0, leak = -200;
     int wrong = 0;
@@ -317,7 +438,7 @@ static void test_vis(void)
         for (int k = 0; k < (int)VIS_BANDS; k++) {
             const double w = 2 * M_PI * 1000 * pow(2, (k - 14) / 3.0) / fs;
             for (uint32_t n = 0; n < VIS_FRAMES; n++) x[n][0] = x[n][1] = (float)sin(w * n + k);
-            vis_spectrum((const float (*)[2])x, (float)fs, db);
+            vis_spectrum(x, (float)fs, db);
             int top = 0;
             for (int j = 0; j < (int)VIS_BANDS; j++) {
                 if (db[j] > db[top]) top = j;
@@ -329,8 +450,8 @@ static void test_vis(void)
     }
     CHECK(wrong == 0, "54 個頻帶中心音都落在正確的長條");
     CHECK(worst < 0.5f && leak < -55, "250 Hz 以上滿刻度正弦波誤差 %.2f dB，相隔兩條以上洩漏 %.0f dB", worst, leak);
-    for (uint32_t n = 0; n < VIS_FRAMES; n++) x[n][1] = 0;
-    vis_spectrum((const float (*)[2])x, 48000, db);
+    for (uint32_t n = 0; n < VIS_FRAMES; n++) { x[n][0] = (float)sin(2 * M_PI * 1000 * pow(2, 4.0) / 48000 * n); x[n][1] = 0; }      // 分析時會覆寫 x
+    vis_spectrum(x, 48000, db);
     CHECK(fabsf(db[26] + 3.0f) < 0.5f, "只有單聲道時為 %.2f dB", db[26]);
 
     for (uint32_t n = 0; n < VIS_FRAMES; n++) { x[n][0] = (float)sin(0.03 * n); x[n][1] = x[n][0]; a[n][0] = x[n][0]; a[n][1] = -x[n][0]; b[n][0] = x[n][0]; b[n][1] = (float)cos(0.03 * n); }
@@ -373,6 +494,7 @@ int main(int argc, char **argv)
     test_conv();
     test_reverb();
     test_resampler();
+    test_center();
     test_engine(blob, len, argc > 2 ? argv[2] : NULL);
     test_vis();
     printf(s_fail ? "\n%d 項失敗\n" : "\n全部通過\n", s_fail);

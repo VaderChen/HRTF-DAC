@@ -12,9 +12,9 @@
 #define RS_MAX_OUT_FRAMES   (DSP_BLOCK_FRAMES + 4U)
 
 typedef struct {
-    float  hist[RS_TAPS][2];
-    double pos;                 // 下一個輸出點相對於本塊視窗起點的位置
-    float  target, lvl_f, integ, corr;
+    float    buf[RS_TAPS + DSP_BLOCK_FRAMES][2];    // 前 RS_TAPS 個為上一塊的結尾
+    uint64_t pos;               // 下一個輸出點相對於本塊視窗起點的位置：整數、8-bit 相位、32-bit 相位內小數
+    float    target, lvl_f, integ, corr;
 } resampler_t;
 
 void     rs_init(void);

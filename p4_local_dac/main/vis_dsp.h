@@ -8,9 +8,9 @@
 #define VIS_BANDS       27U         // 1/3 倍頻程，40 Hz ~ 16 kHz
 #define VIS_FLOOR_DB    (-72.0f)
 
-bool     vis_dsp_init(void);        // 配置工作記憶體；失敗時頻譜固定為底值
-// 各頻帶的左右合計能量；兩聲道皆為滿刻度正弦波時為 0 dB
-void     vis_spectrum(const float (*x)[2], float fs, float db[VIS_BANDS]);
+bool     vis_dsp_init(void);        // 配置旋轉因子表；失敗時頻譜固定為底值
+// 各頻帶的左右合計能量；兩聲道皆為滿刻度正弦波時為 0 dB。x 有 VIS_FRAMES 個樣本，直接作為運算空間，內容會被覆寫
+void     vis_spectrum(float (*x)[2], float fs, float db[VIS_BANDS]);
 // 於 [from, to) 找出斜率最大的上升過零點，讓波形停在固定位置；找不到時回傳 from
 uint32_t vis_trigger(const float (*x)[2], uint32_t from, uint32_t to);
 float    vis_peak(const float (*x)[2], uint32_t n);

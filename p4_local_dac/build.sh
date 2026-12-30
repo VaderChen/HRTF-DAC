@@ -13,7 +13,7 @@ else
     export IDF_PATH="${IDF_PATH:-$HOME/.platformio/packages/framework-espidf}"
     IDF_PYTHON_ENV_PATH="${IDF_PYTHON_ENV_PATH:-$(ls -d "$HOME"/.espressif/python_env/idf6*_env 2>/dev/null | tail -1)}"
     if [ ! -d "$IDF_PATH" ] || [ ! -d "$IDF_PYTHON_ENV_PATH" ]; then
-        echo "找不到 ESP-IDF 6.x。請先安裝 ESP-IDF 6.0.1 以上並執行 '. \$IDF_PATH/export.sh'，再重新執行本腳本。" >&2
+        echo "找不到 ESP-IDF 6.x。請先安裝 ESP-IDF 6.1 以上並執行 '. \$IDF_PATH/export.sh'，再重新執行本腳本。" >&2
         exit 1
     fi
     export IDF_PYTHON_ENV_PATH

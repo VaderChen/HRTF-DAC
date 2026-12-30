@@ -31,10 +31,11 @@
 | :--- | :--- | :--- |
 | 開發板 | Arduino Nano ESP32 | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 |
 | USB 輸入 | 5.1，16-bit / 44.1 kHz | 5.1 / 7.1 可切換，24-bit / 44.1、48 kHz |
-| HRTF 濾波 | 最高 224 taps，5 種模型 | 1536 taps（含早期反射），8 種 Profile |
+| AirPlay | 無 | 立體聲（經板載 Wi-Fi，尚未實機驗證；需自行準備一個 Apple 相容檔案，見 P4 說明） |
+| HRTF 濾波 | 最高 224 taps，5 種模型 | 1536 taps（含早期反射），9 種 Profile |
 | 螢幕 | 128×64 OLED（選配） | 4.3 吋觸控螢幕（板載） |
 | DAC | PCM5102A，或不接 DAC 直接 PDM 輸出 | PCM5102A |
-| 編譯工具 | PlatformIO 或 ESP-IDF | ESP-IDF 6.0.1 以上 |
+| 編譯工具 | PlatformIO 或 ESP-IDF | ESP-IDF 6.1 以上 |
 
 ```bash
 ./build.sh                    # 互動選單，選擇版本與動作

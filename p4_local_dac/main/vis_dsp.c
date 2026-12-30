@@ -6,14 +6,13 @@
 #define N       VIS_FRAMES
 #define SLOPE   8U              // 過零點斜率的取樣間距
 
-static float  (*s_z)[2], (*s_tw)[2];        // 工作區 [N]、旋轉因子 [N / 2]
+static float  (*s_tw)[2];                   // 旋轉因子 [N / 2]
 static float    s_edge[VIS_BANDS + 1U];     // 頻帶邊界 (頻點編號)
 static float    s_edge_fs;
 
 bool vis_dsp_init(void)
 {
-    if (!s_z) {
-        s_z  = dsp_alloc_big(N * sizeof(*s_z));
+    if (!s_tw) {
         s_tw = dsp_alloc_big(N / 2U * sizeof(*s_tw));
         for (uint32_t k = 0; s_tw && k < N / 2U; k++) {
             const float a = 2.0f * (float)M_PI * (float)k / (float)N;
@@ -21,7 +20,7 @@ bool vis_dsp_init(void)
             s_tw[k][1] = -sinf(a);
         }
     }
-    return s_z && s_tw;
+    return s_tw != NULL;
 }
 
 static void fft(float (*z)[2])
@@ -49,9 +48,9 @@ static void fft(float (*z)[2])
     }
 }
 
-void vis_spectrum(const float (*x)[2], float fs, float db[VIS_BANDS])
+void vis_spectrum(float (*x)[2], float fs, float db[VIS_BANDS])
 {
-    if (!s_z || !s_tw) {
+    if (!s_tw) {
         for (uint32_t b = 0; b < VIS_BANDS; b++) db[b] = VIS_FLOOR_DB;
         return;
     }
@@ -64,16 +63,16 @@ void vis_spectrum(const float (*x)[2], float fs, float db[VIS_BANDS])
     // 左聲道放實部、右聲道放虛部，一次 FFT 得到兩聲道：|L|^2 + |R|^2 = (|Z[k]|^2 + |Z[N-k]|^2) / 2
     for (uint32_t n = 0; n < N; n++) {
         const float c = n < N / 2U ? s_tw[n][0] : -s_tw[n - N / 2U][0], w = 0.5f - 0.5f * c;    // Hann
-        s_z[n][0] = x[n][0] * w;
-        s_z[n][1] = x[n][1] * w;
+        x[n][0] *= w;
+        x[n][1] *= w;
     }
-    fft(s_z);
+    fft(x);
     const float norm = 1.0f / (0.1875f * (float)N * (float)N);
     for (uint32_t b = 0; b < VIS_BANDS; b++) {
         const float lo = s_edge[b] + 0.5f, hi = s_edge[b + 1U] + 0.5f;      // 頻點 k 涵蓋 [k, k + 1)
         float sum = 0.0f;
         for (uint32_t k = (uint32_t)lo; k < N / 2U && (float)k < hi; k++) {
-            const float *p = s_z[k], *q = s_z[N - k];
+            const float *p = x[k], *q = x[N - k];
             const float cover = fminf(hi, (float)k + 1.0f) - fmaxf(lo, (float)k);
             sum += cover * 0.5f * (p[0] * p[0] + p[1] * p[1] + q[0] * q[0] + q[1] * q[1]);
         }

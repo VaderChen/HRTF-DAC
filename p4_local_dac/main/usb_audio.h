@@ -23,6 +23,7 @@ typedef struct {
 void     usb_audio_start(ring_t *ring, uint8_t layout);
 void     usb_audio_poll_layout(uint8_t want);   // 由控制任務定期呼叫；格式不同時斷線再以新格式連線
 uint8_t  usb_audio_layout(void);
+void     usb_audio_set_enabled(bool on);         // false：保持連線，但丟棄收到的聲音 (改聽 AirPlay 時)
 void     usb_audio_set_volume(float db);        // 在板子上調音量：立即生效並通知電腦同步
 uint32_t usb_audio_rate(void);
 bool     usb_audio_streaming(void);

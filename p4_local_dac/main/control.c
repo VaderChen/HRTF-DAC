@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include "driver/uart.h"
@@ -14,16 +15,20 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "tusb.h"
+#include "airplay.h"
+#include "audio_input.h"
 #include "audio_task.h"
 #include "hrtf_engine.h"
+#include "ui_rotate.h"
+#include "ui_text.h"
 #include "usb_audio.h"
 
 static const char *TAG = "ctrl";
 
 #define NVS_NS          "hrtf"
 #define NVS_KEY         "params"
-#define NVS_KEY_UI      "ui"        // 由低位元組起：語言、配色、首頁視覺化
-#define SETTINGS_VER    2U
+#define NVS_KEY_UI      "ui"        // 由低位元組起：語言、配色、首頁視覺化、畫面方向
+#define SETTINGS_VER    3U          // 第 2 版沒有 height_db，其餘相同
 #define SAVE_DELAY_US   3000000     // 最後一次調整 3 秒後才寫入，避免拖動滑桿時反覆抹寫
 #define SAVE_FORCE_US   30000000    // 寫入 Flash 會暫停 CPU：播放中先等待，最長延後 30 秒
 
@@ -33,20 +38,30 @@ typedef struct {
 } settings_t;
 
 static hrtf_params_t s_saved;
-static _Atomic uint32_t s_ui;
+static _Atomic uint32_t s_ui = UI_THEME_DEFAULT << 8;
 static uint32_t      s_ui_saved;
+static float         s_core_load[2];
 
-void control_get_ui_prefs(uint8_t *lang, uint8_t *theme, uint8_t *vis)
+void control_get_ui_prefs(uint8_t *lang, uint8_t *theme, uint8_t *vis, uint8_t *rot)
 {
     const uint32_t v = atomic_load(&s_ui);
     *lang = (uint8_t)v;
     *theme = (uint8_t)(v >> 8);
     *vis = (uint8_t)(v >> 16);
+    *rot = (uint8_t)(v >> 24) % UI_ROTATIONS;
 }
 
-void control_set_ui_prefs(uint8_t lang, uint8_t theme, uint8_t vis)
+void control_set_ui_prefs(uint8_t lang, uint8_t theme, uint8_t vis, uint8_t rot)
 {
-    atomic_store(&s_ui, (uint32_t)vis << 16 | (uint32_t)theme << 8 | lang);
+    atomic_store(&s_ui, (uint32_t)rot << 24 | (uint32_t)vis << 16 | (uint32_t)theme << 8 | lang);
+}
+
+static bool last_run_crashed(void)
+{
+    switch (esp_reset_reason()) {
+        case ESP_RST_PANIC: case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: case ESP_RST_BROWNOUT: return true;
+        default: return false;
+    }
 }
 
 void control_load_settings(void)
@@ -64,10 +79,15 @@ void control_load_settings(void)
     if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
         settings_t s;
         size_t len = sizeof(s);
-        if (nvs_get_blob(h, NVS_KEY, &s, &len) == ESP_OK && len == sizeof(s) && s.version == SETTINGS_VER) {
+        memset(&s, 0, sizeof(s));           // 第 2 版較短，缺少的欄位為 0
+        if (nvs_get_blob(h, NVS_KEY, &s, &len) == ESP_OK &&
+            ((len == sizeof(s) && s.version == SETTINGS_VER) || (len == offsetof(settings_t, p.height_db) && s.version == 2U))) {
             p = s.p;
             p.bypass = false;               // A/B 比較用的暫時狀態，開機一律回到 HRTF
             p.volume_db = 0.0f;             // 音量與電腦共用，由電腦記住
+            if (p.layout == HRTF_LAYOUT_AIRPLAY && last_run_crashed()) {
+                p.layout = HRTF_LAYOUT_51;  // 開機就啟動 AirPlay 時若當機，先回到 USB，避免反覆重新開機
+            }
         }
         uint32_t ui;
         if (nvs_get_u32(h, NVS_KEY_UI, &ui) == ESP_OK) {
@@ -112,7 +132,7 @@ static bool params_equal(const hrtf_params_t *a, const hrtf_params_t *b)
     return a->layout == b->layout && a->profile == b->profile && a->room == b->room && a->bypass == b->bypass && a->ambience == b->ambience &&
            a->head_cm == b->head_cm && a->width == b->width && a->center_db == b->center_db &&
            a->surround_db == b->surround_db && a->lfe_db == b->lfe_db && a->bass_db == b->bass_db &&
-           a->treble_db == b->treble_db && a->volume_db == b->volume_db;
+           a->treble_db == b->treble_db && a->volume_db == b->volume_db && a->height_db == b->height_db;
 }
 
 // =============================================================================
@@ -158,10 +178,10 @@ __attribute__((format(printf, 1, 2))) static void out(const char *fmt, ...)
 static void print_help(void)
 {
     out("\r\n=== ESP32-P4 HRTF DAC ===\r\n"
-        " h help   i status   t self-test   0 defaults   R reboot\r\n"
-        " m 5.1/7.1/7.1.4/bypass   p input peaks   b bypass on/off   v next profile   n next room   +/- volume\r\n");
+        " h help   i status   t self-test   0 defaults   o rotate screen   R reboot\r\n"
+        " m 5.1/7.1/7.1.4/bypass/AirPlay   p input peaks   b bypass on/off   v next profile   n next room   +/- volume\r\n");
     out(" e/E ambience   k/K head size   w/W width   c/C center   s/S surround\r\n"
-        " l/L LFE   d/D bass   x/X treble      (lower case = down, upper case = up)\r\n");
+        " l/L LFE   d/D bass   x/X treble      u/U front height   (lower case = down, upper case = up)\r\n");
 }
 
 static void print_params(const hrtf_params_t *p)
@@ -169,9 +189,12 @@ static void print_params(const hrtf_params_t *p)
     out("[%s %s] profile=%s room=%s ambience=%.0f%% head=%.1fcm width=%.0f%%\r\n",
         hrtf_layout_name(p->layout), p->bypass ? "BYPASS" : "HRTF", hrtf_profile_name(p->profile), hrtf_room_name(p->room),
         p->ambience * 100.0f, p->head_cm, p->width * 100.0f);
-    out("  center=%+.1f surround=%+.1f LFE=%+.1f bass=%+.1f treble=%+.1f dB\r\n",
-        p->center_db, p->surround_db, p->lfe_db, p->bass_db, p->treble_db);
+    out("  center=%+.1f surround=%+.1f LFE=%+.1f bass=%+.1f treble=%+.1f front height=%+.1f dB\r\n",
+        p->center_db, p->surround_db, p->lfe_db, p->bass_db, p->treble_db, p->height_db);
 }
+
+// 內部記憶體中 DMA 可用的部分；另有約 38 KB 的 LP RAM 與 SPM 也屬於內部記憶體，但不能給 DMA 使用
+#define DMA_RAM (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)
 
 static void print_status(void)
 {
@@ -191,8 +214,14 @@ static void print_status(void)
         "  I2S: late buffers=%u, longest gap=%.1f ms (limit 10.7)\r\n",
         a.load_avg, a.load_peak, (unsigned)a.max_taps, a.drift_ppm, a.level, (unsigned)a.underruns, (unsigned)a.overruns,
         (unsigned)a.dma_late, a.gap_max_ms);
-    out("  RAM: internal free=%u largest=%u, PSRAM free=%u | up %u s\r\n",
-        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+    char air[320];
+    if (airplay_describe(air, sizeof(air))) {
+        out("%s", air);
+    }
+    out("  CPU: core 0 %.0f%%, core 1 %.0f%%\r\n", s_core_load[0], s_core_load[1]);
+    out("  RAM: internal free=%u min=%u largest=%u, PSRAM free=%u | up %u s\r\n",
+        (unsigned)heap_caps_get_free_size(DMA_RAM), (unsigned)heap_caps_get_minimum_free_size(DMA_RAM),
+        (unsigned)heap_caps_get_largest_free_block(DMA_RAM),
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)(esp_timer_get_time() / 1000000));
 }
 
@@ -201,7 +230,7 @@ static void print_input_peaks(void)
 {
     static const char *const names[AUDIO_IN_CHANNELS] = { "FL", "FR", "FC", "LFE", "SL", "SR", "BL", "BR", "TFL", "TFR", "TBL", "TBR" };
     float pk[AUDIO_IN_CHANNELS];
-    const uint8_t layout = usb_audio_layout();
+    const uint8_t layout = audio_input_layout();
     hrtf_engine_read_input_hold(pk);
     out("input peak dBFS (%s):", hrtf_layout_name(layout));
     for (uint32_t c = 0; c < hrtf_layout_channels(layout); c++) {
@@ -220,28 +249,37 @@ static void handle_key(char c)
         case 'i': print_status(); return;
         case 't': audio_task_selftest(); out("self-test: FL FR FC LFE SL SR (BL BR) (TFL TFR TBL TBR)\r\n"); return;
         case 'p': print_input_peaks(); return;
+        case 'o': {                                     // 觸控對不上時也能轉回來
+            uint8_t lang, theme, vis, rot;
+            control_get_ui_prefs(&lang, &theme, &vis, &rot);
+            rot = (uint8_t)((rot + 1U) % UI_ROTATIONS);
+            control_set_ui_prefs(lang, theme, vis, rot);
+            out("screen rotation %u\r\n", rot * 90U);
+            return;
+        }
         case 'R': out("reboot\r\n"); vTaskDelay(pdMS_TO_TICKS(100)); esp_restart(); return;
         case '0': hrtf_params_default(&p); break;
         case 'b': p.bypass = !p.bypass; break;
-        case 'm':                                       // 5.1 -> 7.1 -> 7.1.4 -> BYPASS -> 5.1
-            if (p.bypass)                           { p.bypass = false; p.layout = HRTF_LAYOUT_51; }
-            else if (p.layout + 1U < HRTF_LAYOUT_COUNT) { p.layout++; }
-            else                                    { p.bypass = true; }
+        case 'm':                                       // 5.1 -> 7.1 -> 7.1.4 -> BYPASS -> AirPlay -> 5.1
+            if (p.layout == HRTF_LAYOUT_AIRPLAY)        { p.bypass = false; p.layout = HRTF_LAYOUT_51; }
+            else if (p.bypass)                          { p.bypass = false; p.layout = HRTF_LAYOUT_AIRPLAY; }
+            else if (p.layout + 1U < HRTF_LAYOUT_USB_COUNT) { p.layout++; }
+            else                                        { p.bypass = true; }
             break;
         case 'v': p.profile = (uint8_t)((p.profile + 1U) % HRTF_PROFILE_COUNT); break;
         case 'n': p.room = (uint8_t)((p.room + 1U) % HRTF_ROOM_COUNT); break;
         case '+': case '=': case '-': {
-            usb_audio_status_t u;
-            usb_audio_get_status(&u);
-            usb_audio_set_volume(u.volume_db + (c == '-' ? -2.0f : 2.0f));
-            usb_audio_get_status(&u);
-            out("volume %+.1f dB\r\n", u.volume_db);
+            bool mute;
+            audio_input_set_volume(audio_input_get_volume(&mute) + (c == '-' ? -2.0f : 2.0f));
+            out("volume %+.1f dB\r\n", audio_input_get_volume(&mute));
             return;
         }
         case 'e': p.ambience -= 0.1f; break;
         case 'E': p.ambience += 0.1f; break;
         case 'k': p.head_cm -= 0.5f; break;
         case 'K': p.head_cm += 0.5f; break;
+        case 'u': p.height_db -= 1.0f; break;
+        case 'U': p.height_db += 1.0f; break;
         case 'w': p.width -= 0.05f; break;
         case 'W': p.width += 0.05f; break;
         case 'c': p.center_db -= 1.0f; break;
@@ -259,6 +297,23 @@ static void handle_key(char c)
     hrtf_params_clamp(&p);
     hrtf_engine_set_params(&p);
     print_params(&p);
+}
+
+// 每秒計算一次兩個核心的使用率
+static void measure_cores(void)
+{
+    static uint32_t idle0[2];
+    static int64_t t0;
+    const int64_t t = esp_timer_get_time();
+    if (t - t0 < 1000000) {
+        return;
+    }
+    for (int c = 0; c < 2; c++) {
+        const uint32_t idle = (uint32_t)ulTaskGetIdleRunTimeCounterForCore(c);
+        s_core_load[c] = fmaxf(100.0f * (1.0f - (float)(idle - idle0[c]) / (float)(t - t0)), 0.0f);
+        idle0[c] = idle;
+    }
+    t0 = t;
 }
 
 static void control_task(void *arg)
@@ -286,7 +341,8 @@ static void control_task(void *arg)
 
         hrtf_params_t p;
         hrtf_engine_get_params(&p);
-        usb_audio_poll_layout(p.layout);
+        audio_input_poll(p.layout);
+        measure_cores();
         const uint32_t ui = atomic_load(&s_ui);
         if (!params_equal(&p, &last) || ui != last_ui) {
             last = p;
@@ -294,7 +350,7 @@ static void control_task(void *arg)
             changed = esp_timer_get_time();
         }
         const int64_t age = changed ? esp_timer_get_time() - changed : 0;
-        if (age > SAVE_FORCE_US || (age > SAVE_DELAY_US && !usb_audio_streaming())) {
+        if (age > SAVE_FORCE_US || (age > SAVE_DELAY_US && !audio_input_streaming())) {
             changed = 0;
             if (!params_equal(&p, &s_saved)) {
                 save_settings(&p);

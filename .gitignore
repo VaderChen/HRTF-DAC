@@ -18,5 +18,8 @@ __pycache__/
 .venv/
 venv/
 
+# Apple FairPlay data, not ours to publish - users supply it themselves (see p4_local_dac/README.md)
+p4_local_dac/components/ap2_core/src/fairplay/fairplay_tables.c
+
 # Test audio (third-party files, download separately - see README)
 audio/

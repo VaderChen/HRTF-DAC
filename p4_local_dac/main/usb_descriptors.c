@@ -112,7 +112,7 @@ typedef struct {
     const char    *product;
 } layout_desc_t;
 
-static const layout_desc_t s_layouts[HRTF_LAYOUT_COUNT] = {
+static const layout_desc_t s_layouts[HRTF_LAYOUT_USB_COUNT] = {
     [HRTF_LAYOUT_51]  = { s_config_51,  UAC_LEN(6),  USB_PID_51,  "ESP32-P4 5.1 HRTF" },
     [HRTF_LAYOUT_71]  = { s_config_71,  UAC_LEN(8),  USB_PID_71,  "ESP32-P4 7.1 HRTF" },
     [HRTF_LAYOUT_714] = { s_config_714, UAC_LEN(12), USB_PID_714, "ESP32-P4 7.1.4 HRTF" },
@@ -121,7 +121,7 @@ static const layout_desc_t *s_cur = &s_layouts[HRTF_LAYOUT_51];
 
 void usb_descriptors_set_layout(uint8_t layout)
 {
-    s_cur = &s_layouts[layout < HRTF_LAYOUT_COUNT ? layout : HRTF_LAYOUT_51];
+    s_cur = &s_layouts[layout < HRTF_LAYOUT_USB_COUNT ? layout : HRTF_LAYOUT_51];
     s_device.idProduct = s_cur->pid;
     g_uac_desc_len = s_cur->uac_len;
 }

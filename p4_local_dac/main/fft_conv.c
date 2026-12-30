@@ -6,24 +6,47 @@
 #define N FC_FFT_N
 #define B FC_BLOCK
 
-static fc_cpx_t s_tw[N];
+static fc_cpx_t s_tw1[64][3], s_tw2[16][3], s_tw3[4][3];     // 前三級的旋轉因子 w^p、w^2p、w^3p；第四級皆為 1
 static fc_cpx_t s_tmp[N] __attribute__((aligned(64)));
 static fc_cpx_t s_work[N] __attribute__((aligned(64)));
 static fc_bin_t s_acc[B] __attribute__((aligned(64)));
 static fc_bin_t s_acc2[B] __attribute__((aligned(64)));
 static float    s_prev[FC_SRC][B];
 static float    s_xfade_l[B], s_xfade_r[B];
-static fc_cpx_t (*s_fdl)[FC_PARTS][B];      // [聲道][分割][頻點] 輸入頻譜延遲線
+static fc_cpx_t (*s_fdl[FC_SRC])[B];        // [聲道][分割][頻點] 輸入頻譜延遲線
 static uint32_t s_head, s_src;
+
+static void make_twiddles(fc_cpx_t (*tw)[3], uint32_t count)
+{
+    for (uint32_t p = 0; p < count; p++) {
+        for (uint32_t k = 0; k < 3; k++) {
+            const double a = 2.0 * M_PI * (double)(p * (k + 1U)) / (4.0 * count);
+            tw[p][k] = (fc_cpx_t){ (float)cos(a), (float)-sin(a) };
+        }
+    }
+}
+
+// 延遲線長度：天花板聲道較短。FC_PARTS 為 FC_TOP_PARTS 的倍數，兩者可共用 s_head
+_Static_assert(FC_PARTS % FC_TOP_PARTS == 0U, "both delay lines share one head index");
+static inline uint32_t fdl_len(uint32_t c) { return (c < FC_SLOTS) ? FC_PARTS : FC_TOP_PARTS; }
+
+static void fdl_clear(uint32_t c)
+{
+    memset(s_prev[c], 0, sizeof(s_prev[c]));
+    memset(s_fdl[c], 0, sizeof(*s_fdl[c]) * fdl_len(c));
+}
 
 void fc_init(void)
 {
-    for (uint32_t i = 0; i < N; i++) {
-        s_tw[i].re = (float)cos(2.0 * M_PI * i / N);
-        s_tw[i].im = (float)-sin(2.0 * M_PI * i / N);
-    }
-    if (!s_fdl) {
-        s_fdl = dsp_alloc_fast(sizeof(fc_cpx_t) * FC_SRC * FC_PARTS * B);
+    make_twiddles(s_tw1, 64);
+    make_twiddles(s_tw2, 16);
+    make_twiddles(s_tw3, 4);
+    if (!s_fdl[0]) {
+        for (uint32_t c = 0; c < FC_SRC; c++) {
+            // 天花板聲道只在 7.1.4 使用且較短，放 PSRAM：內部記憶體要留給 Wi-Fi 的 DMA
+            const size_t bytes = sizeof(*s_fdl[c]) * fdl_len(c);
+            s_fdl[c] = (c < FC_SLOTS) ? dsp_alloc_fast(bytes) : dsp_alloc_big(bytes);
+        }
     }
     s_src = 0;
     fc_reset();
@@ -31,94 +54,152 @@ void fc_init(void)
 
 void fc_reset(void)
 {
-    memset(s_prev, 0, sizeof(s_prev));
-    memset(s_fdl, 0, sizeof(fc_cpx_t) * FC_SRC * FC_PARTS * B);
+    for (uint32_t c = 0; c < FC_SRC; c++) {
+        fdl_clear(c);
+    }
     s_head = 0;
 }
 
 void fc_set_sources(uint32_t n)
 {
     for (uint32_t c = s_src; c < n; c++) {
-        memset(s_prev[c], 0, sizeof(s_prev[c]));
-        memset(s_fdl[c], 0, sizeof(s_fdl[c]));
+        fdl_clear(c);
     }
     s_src = n;
 }
 
-// Stockham 自動排序 radix-4：256 = 4^4，四級、偶數次 ping-pong 後結果回到 x
-static DSP_HOT void fft256(fc_cpx_t *restrict x, fc_cpx_t *restrict tmp)
+// Stockham 自動排序 radix-4：256 = 4^4，四級各自展開。蝶形的輸入為 a b c d：
+//   y0 = a+c + b+d，y1 = (a-c - j(b-d)) w^p，y2 = (a+c - (b+d)) w^2p，y3 = (a-c + j(b-d)) w^3p
+#define SUMS(ar, ai, br, bi, cr, ci, dr, di)                                    \
+    const float apcr = (ar) + (cr), apci = (ai) + (ci), amcr = (ar) - (cr), amci = (ai) - (ci); \
+    const float bpdr = (br) + (dr), bpdi = (bi) + (di), bmdr = (br) - (dr), bmdi = (bi) - (di)
+
+static inline __attribute__((always_inline)) void rotate(fc_cpx_t *y, float re, float im, fc_cpx_t w)
 {
-    fc_cpx_t *src = x, *dst = tmp;
-    for (uint32_t n = N, s = 1; n > 1; n >>= 2, s <<= 2) {
-        const uint32_t m = n >> 2;
-        for (uint32_t p = 0; p < m; p++) {
-            const fc_cpx_t w1 = s_tw[p * s], w2 = s_tw[2 * p * s], w3 = s_tw[3 * p * s];
-            const fc_cpx_t *a = &src[s * p], *b = &src[s * (p + m)];
-            const fc_cpx_t *c = &src[s * (p + 2 * m)], *d = &src[s * (p + 3 * m)];
-            fc_cpx_t *y0 = &dst[s * 4 * p], *y1 = y0 + s, *y2 = y1 + s, *y3 = y2 + s;
-            for (uint32_t q = 0; q < s; q++) {
-                const float apcr = a[q].re + c[q].re, apci = a[q].im + c[q].im;
-                const float amcr = a[q].re - c[q].re, amci = a[q].im - c[q].im;
-                const float bpdr = b[q].re + d[q].re, bpdi = b[q].im + d[q].im;
-                const float bmdr = b[q].re - d[q].re, bmdi = b[q].im - d[q].im;
-                y0[q].re = apcr + bpdr;
-                y0[q].im = apci + bpdi;
-                const float t1r = amcr + bmdi, t1i = amci - bmdr;      // (a-c) - j(b-d)
-                const float t2r = apcr - bpdr, t2i = apci - bpdi;
-                const float t3r = amcr - bmdi, t3i = amci + bmdr;      // (a-c) + j(b-d)
-                y1[q].re = t1r * w1.re - t1i * w1.im;
-                y1[q].im = t1r * w1.im + t1i * w1.re;
-                y2[q].re = t2r * w2.re - t2i * w2.im;
-                y2[q].im = t2r * w2.im + t2i * w2.re;
-                y3[q].re = t3r * w3.re - t3i * w3.im;
-                y3[q].im = t3r * w3.im + t3i * w3.re;
-            }
+    y->re = re * w.re - im * w.im;
+    y->im = re * w.im + im * w.re;
+}
+
+static inline __attribute__((always_inline)) void twiddled(fc_cpx_t *restrict y, uint32_t s, const fc_cpx_t w[3],
+    float ar, float ai, float br, float bi, float cr, float ci, float dr, float di)
+{
+    SUMS(ar, ai, br, bi, cr, ci, dr, di);
+    y[0].re = apcr + bpdr;
+    y[0].im = apci + bpdi;
+    rotate(&y[s], amcr + bmdi, amci - bmdr, w[0]);
+    rotate(&y[2U * s], apcr - bpdr, apci - bpdi, w[1]);
+    rotate(&y[3U * s], amcr - bmdi, amci + bmdr, w[2]);
+}
+
+// 第一級：實部與虛部各由前後兩段 (各 B 點) 讀入，st 為相鄰樣本的間距
+static inline __attribute__((always_inline)) void stage1(const float *restrict re0, const float *restrict re1,
+    const float *restrict im0, const float *restrict im1, uint32_t st, fc_cpx_t *restrict dst)
+{
+    for (uint32_t p = 0; p < 64; p++) {
+        const uint32_t i = p * st, j = (p + 64U) * st;
+        twiddled(&dst[4U * p], 1, s_tw1[p], re0[i], im0[i], re0[j], im0[j], re1[i], im1[i], re1[j], im1[j]);
+    }
+}
+
+static inline __attribute__((always_inline)) void stage(const fc_cpx_t *restrict src, fc_cpx_t *restrict dst,
+                                                        uint32_t m, uint32_t s, const fc_cpx_t (*tw)[3])
+{
+    for (uint32_t p = 0; p < m; p++) {
+        const fc_cpx_t w[3] = { tw[p][0], tw[p][1], tw[p][2] };
+        const fc_cpx_t *x = &src[s * p];
+        fc_cpx_t *y = &dst[4U * s * p];
+        for (uint32_t q = 0; q < s; q++) {
+            const fc_cpx_t a = x[q], b = x[q + 64U], c = x[q + 128U], d = x[q + 192U];
+            twiddled(&y[q], s, w, a.re, a.im, b.re, b.im, c.re, c.im, d.re, d.im);
         }
-        fc_cpx_t *t = src;
-        src = dst;
-        dst = t;
+    }
+}
+
+static DSP_HOT void middle_stages(fc_cpx_t *restrict x, fc_cpx_t *restrict tmp)
+{
+    stage(x, tmp, 16, 4, s_tw2);
+    stage(tmp, x, 4, 16, s_tw3);
+}
+
+// 第四級：旋轉因子皆為 1
+static DSP_HOT void stage4(const fc_cpx_t *restrict src, fc_cpx_t *restrict dst)
+{
+    for (uint32_t q = 0; q < 64; q++) {
+        const fc_cpx_t a = src[q], b = src[q + 64U], c = src[q + 128U], d = src[q + 192U];
+        SUMS(a.re, a.im, b.re, b.im, c.re, c.im, d.re, d.im);
+        dst[q]        = (fc_cpx_t){ apcr + bpdr, apci + bpdi };
+        dst[q + 64U]  = (fc_cpx_t){ amcr + bmdi, amci - bmdr };
+        dst[q + 128U] = (fc_cpx_t){ apcr - bpdr, apci - bpdi };
+        dst[q + 192U] = (fc_cpx_t){ amcr - bmdi, amci + bmdr };
+    }
+}
+
+// 第四級，只算後半段並直接拆成兩條實數輸出 (overlap-save 捨棄前半段)
+static DSP_HOT void stage4_tail(const fc_cpx_t *restrict src, float *restrict re, float *restrict im)
+{
+    for (uint32_t q = 0; q < 64; q++) {
+        const fc_cpx_t a = src[q], b = src[q + 64U], c = src[q + 128U], d = src[q + 192U];
+        SUMS(a.re, a.im, b.re, b.im, c.re, c.im, d.re, d.im);
+        re[q]       = apcr - bpdr;
+        im[q]       = apci - bpdi;
+        re[q + 64U] = amcr - bmdi;
+        im[q + 64U] = amci + bmdr;
     }
 }
 
 void fc_fft256(fc_cpx_t *x)
 {
-    fc_cpx_t tmp[N];
-    fft256(x, tmp);
+    fc_cpx_t a[N], b[N];
+    stage1(&x[0].re, &x[B].re, &x[0].im, &x[B].im, 2, a);
+    middle_stages(a, b);
+    stage4(a, x);
 }
 
-// 一次複數 FFT 取得兩條實數訊號 (re = a, im = b) 的半頻譜
+// 兩條實數訊號 (各為前一區塊接目前區塊) 以一次複數 FFT 轉換
+static DSP_HOT void forward_pair(const float *re0, const float *re1, const float *im0, const float *im1)
+{
+    stage1(re0, re1, im0, im1, 1, s_tmp);
+    middle_stages(s_tmp, s_work);
+    stage4(s_tmp, s_work);
+}
+
+// 拆出兩條實數訊號 (re = a, im = b) 的半頻譜。結果為實際值的 2 倍，由 fc_bank_set 的係數補償
 static DSP_HOT void split_pair(const fc_cpx_t *restrict z, fc_cpx_t *restrict a, fc_cpx_t *restrict b)
 {
-    a[0].re = z[0].re;
-    a[0].im = z[B].re;
-    if (b) {
-        b[0].re = z[0].im;
-        b[0].im = z[B].im;
-    }
+    a[0] = (fc_cpx_t){ 2.0f * z[0].re, 2.0f * z[B].re };
+    b[0] = (fc_cpx_t){ 2.0f * z[0].im, 2.0f * z[B].im };
     for (uint32_t k = 1; k < B; k++) {
         const fc_cpx_t p = z[k], q = z[N - k];
-        a[k].re = 0.5f * (p.re + q.re);
-        a[k].im = 0.5f * (p.im - q.im);
-        if (b) {
-            b[k].re = 0.5f * (p.im + q.im);
-            b[k].im = 0.5f * (q.re - p.re);
-        }
+        a[k].re = p.re + q.re;
+        a[k].im = p.im - q.im;
+        b[k].re = p.im + q.im;
+        b[k].im = q.re - p.re;
     }
 }
 
-void fc_bank_set(fc_bank_t *bank, uint32_t src, uint32_t ear, const float *taps)
+// 單獨一條實數訊號：虛部輸入為零，頻譜本身即共軛對稱
+static DSP_HOT void split_single(const fc_cpx_t *restrict z, fc_cpx_t *restrict a)
+{
+    a[0] = (fc_cpx_t){ 2.0f * z[0].re, 2.0f * z[B].re };
+    for (uint32_t k = 1; k < B; k++) {
+        a[k].re = 2.0f * z[k].re;
+        a[k].im = 2.0f * z[k].im;
+    }
+}
+
+void fc_bank_set(fc_bank_t *bank, uint32_t slot, uint32_t first, uint32_t parts, uint32_t ear, const float *taps)
 {
     // 由控制任務呼叫：使用自己的暫存區，不碰 DSP 任務的 s_work / s_tmp
-    fc_cpx_t z[N], tmp[N];
-    const float norm = 1.0f / (float)N;
-    for (uint32_t p = 0; p < FC_PARTS; p++) {
+    fc_cpx_t z[N];
+    const float norm = 0.5f / (float)N;                 // IFFT 的 1/N，與輸入頻譜的 2 倍
+    for (uint32_t p = 0; p < parts; p++) {
         for (uint32_t i = 0; i < B; i++) {
             z[i].re = taps[p * B + i] * norm;
             z[i].im = 0.0f;
             z[i + B].re = z[i + B].im = 0.0f;
         }
-        fft256(z, tmp);
-        fc_bin_t *h = bank->h[src][p];
+        fc_fft256(z);
+        fc_bin_t *h = bank->h[slot][first + p];
         for (uint32_t k = 0; k < B; k++) {
             const float re = z[k].re, im = (k == 0) ? z[B].re : z[k].im;
             if (ear == 0) {
@@ -170,9 +251,9 @@ static DSP_HOT void mac4(const fc_cpx_t *restrict x0, const fc_cpx_t *restrict x
 
 static DSP_HOT void accumulate(uint32_t c, const fc_view_t *v, uint32_t max_parts, fc_bin_t *restrict acc)
 {
-    const uint32_t parts = (v->parts < max_parts) ? v->parts : max_parts;
+    const uint32_t parts = (v->parts < max_parts) ? v->parts : max_parts, len = fdl_len(c);
     for (uint32_t p = 0; p + 4 <= parts; p += 4) {
-#define FC_SLOT(i) s_fdl[c][(s_head + FC_PARTS - (i)) % FC_PARTS]
+#define FC_SLOT(i) s_fdl[c][(s_head + FC_PARTS - (i)) % len]
         mac4(FC_SLOT(p), FC_SLOT(p + 1), FC_SLOT(p + 2), FC_SLOT(p + 3), v->h[p], acc);
 #undef FC_SLOT
     }
@@ -192,11 +273,9 @@ static DSP_HOT void inverse(const fc_bin_t *restrict acc, float *restrict out_l,
         s_work[N - k].im = y.lr + y.ri;
         s_work[N - k].re = y.rr - y.li;
     }
-    fft256(s_work, s_tmp);
-    for (uint32_t i = 0; i < B; i++) {
-        out_l[i] = s_work[B + i].im;
-        out_r[i] = s_work[B + i].re;
-    }
+    stage1(&s_work[0].re, &s_work[B].re, &s_work[0].im, &s_work[B].im, 2, s_tmp);
+    middle_stages(s_tmp, s_work);
+    stage4_tail(s_tmp, out_r, out_l);
 }
 
 DSP_HOT void fc_process(const fc_view_t cur[FC_SRC], const fc_view_t next[FC_SRC], uint32_t fade_mask, uint32_t max_parts,
@@ -204,19 +283,16 @@ DSP_HOT void fc_process(const fc_view_t cur[FC_SRC], const fc_view_t next[FC_SRC
 {
     s_head = (s_head + 1U) % FC_PARTS;
     for (uint32_t c = 0; c < s_src; c += 2) {
-        const bool pair = (c + 1U) < s_src;
-        for (uint32_t i = 0; i < B; i++) {
-            s_work[i].re     = s_prev[c][i];
-            s_work[i].im     = pair ? s_prev[c + 1][i] : 0.0f;
-            s_work[B + i].re = in[c][i];
-            s_work[B + i].im = pair ? in[c + 1][i] : 0.0f;
+        if (c + 1U < s_src) {
+            forward_pair(s_prev[c], in[c], s_prev[c + 1U], in[c + 1U]);
+            split_pair(s_work, s_fdl[c][s_head % fdl_len(c)], s_fdl[c + 1U][s_head % fdl_len(c + 1U)]);
+            memcpy(s_prev[c + 1U], in[c + 1U], sizeof(s_prev[c]));
+        } else {
+            static const float zero[B];
+            forward_pair(s_prev[c], in[c], zero, zero);
+            split_single(s_work, s_fdl[c][s_head % fdl_len(c)]);
         }
         memcpy(s_prev[c], in[c], sizeof(s_prev[c]));
-        if (pair) {
-            memcpy(s_prev[c + 1], in[c + 1], sizeof(s_prev[c]));
-        }
-        fft256(s_work, s_tmp);
-        split_pair(s_work, s_fdl[c][s_head], pair ? s_fdl[c + 1][s_head] : NULL);
     }
 
     memset(s_acc, 0, sizeof(s_acc));

@@ -63,37 +63,81 @@ void rs_update(resampler_t *rs, uint32_t ring_level)
     rs->corr = fminf(fmaxf(RS_KP * e + i, -RS_MAX_CORR), RS_MAX_CORR);
 }
 
+// 位置以定點表示：P4 沒有雙精度 FPU，double 會由軟體模擬
+#define POS_ONE     (1ULL << 40)
+_Static_assert(RS_PHASES == 256U && RS_TAPS % 4U == 0U, "fixed-point position and the unrolled loop assume this");
+
+static DSP_HOT void interp1(const float *restrict c, const float (*restrict x)[2], float t, float *restrict out)
+{
+    float a = 0.0f, b = 0.0f;
+    for (uint32_t k = 0; k < RS_TAPS; k++) {
+        const float w = c[k] + t * (c[k + RS_TAPS] - c[k]);
+        a += w * x[k][0];
+        b += w * x[k][1];
+    }
+    out[0] = a;
+    out[1] = b;
+}
+
+// 連續四個輸出落在同一相位區間 (漂移很小，絕大多數情況)：係數只讀一次，樣本留在暫存器輪替
+static DSP_HOT void interp4(const float *restrict c, const float (*restrict x)[2], const float t[4], float *restrict out)
+{
+    const float t0 = t[0], t1 = t[1], t2 = t[2], t3 = t[3];
+    float a0 = 0.0f, b0 = 0.0f, a1 = 0.0f, b1 = 0.0f, a2 = 0.0f, b2 = 0.0f, a3 = 0.0f, b3 = 0.0f;
+    float l0 = x[0][0], r0 = x[0][1], l1 = x[1][0], r1 = x[1][1], l2 = x[2][0], r2 = x[2][1], l3, r3;
+#define RS_TAP(K, LA, RA, LB, RB, LC, RC, LD, RD) do {                          \
+        const float e = c[K], d = c[(K) + RS_TAPS] - e;                         \
+        const float w0 = e + t0 * d, w1 = e + t1 * d, w2 = e + t2 * d, w3 = e + t3 * d; \
+        LD = x[(K) + 3U][0];                                                    \
+        RD = x[(K) + 3U][1];                                                    \
+        a0 += w0 * LA; b0 += w0 * RA;                                           \
+        a1 += w1 * LB; b1 += w1 * RB;                                           \
+        a2 += w2 * LC; b2 += w2 * RC;                                           \
+        a3 += w3 * LD; b3 += w3 * RD;                                           \
+    } while (0)
+    for (uint32_t k = 0; k < RS_TAPS; k += 4U) {
+        RS_TAP(k,      l0, r0, l1, r1, l2, r2, l3, r3);
+        RS_TAP(k + 1U, l1, r1, l2, r2, l3, r3, l0, r0);
+        RS_TAP(k + 2U, l2, r2, l3, r3, l0, r0, l1, r1);
+        RS_TAP(k + 3U, l3, r3, l0, r0, l1, r1, l2, r2);
+    }
+#undef RS_TAP
+    out[0] = a0; out[1] = b0;
+    out[2] = a1; out[3] = b1;
+    out[4] = a2; out[5] = b2;
+    out[6] = a3; out[7] = b3;
+}
+
 DSP_HOT uint32_t rs_process(resampler_t *rs, const float *l, const float *r, float *out_stereo)
 {
-    static float buf[RS_TAPS + DSP_BLOCK_FRAMES][2];
-    memcpy(buf, rs->hist, sizeof(rs->hist));
+    float (*buf)[2] = rs->buf;
     for (uint32_t i = 0; i < DSP_BLOCK_FRAMES; i++) {
         buf[RS_TAPS + i][0] = l[i];
         buf[RS_TAPS + i][1] = r[i];
     }
 
-    const double step = 1.0 + (double)rs->corr;
-    double pos = rs->pos;
+    const uint64_t end = (uint64_t)DSP_BLOCK_FRAMES * POS_ONE;
+    const uint64_t step = POS_ONE + (uint64_t)(int64_t)(rs->corr * (float)POS_ONE);
+    uint64_t pos = rs->pos;
     uint32_t n = 0;
-    while (pos < (double)DSP_BLOCK_FRAMES && n < RS_MAX_OUT_FRAMES) {
-        const uint32_t idx = (uint32_t)pos;
-        const float ph = (float)(pos - (double)idx) * (float)RS_PHASES;
-        const uint32_t p = (uint32_t)ph;
-        const float t = ph - (float)p;
-        const float *restrict c0 = s_tab[p], *restrict c1 = s_tab[p + 1U];
-        const float (*restrict x)[2] = (const float (*)[2])&buf[idx + 1U];
-        float a = 0.0f, b = 0.0f;
-        for (uint32_t k = 0; k < RS_TAPS; k++) {
-            const float c = c0[k] + t * (c1[k] - c0[k]);
-            a += c * x[k][0];
-            b += c * x[k][1];
+    while (pos < end && n < RS_MAX_OUT_FRAMES) {
+        const uint64_t p1 = pos + step, p2 = p1 + step, p3 = p2 + step;
+        const uint32_t hi = (uint32_t)(pos >> 32);
+        const float *c = s_tab[hi & (RS_PHASES - 1U)];
+        const float (*x)[2] = (const float (*)[2])&buf[(hi >> 8) + 1U];
+        const float k = 1.0f / 4294967296.0f;
+        if ((uint32_t)(p3 >> 32) == hi + 3U * RS_PHASES && p3 < end && n + 4U <= RS_MAX_OUT_FRAMES) {
+            const float t[4] = { (float)(uint32_t)pos * k, (float)(uint32_t)p1 * k, (float)(uint32_t)p2 * k, (float)(uint32_t)p3 * k };
+            interp4(c, x, t, &out_stereo[2U * n]);
+            n += 4U;
+            pos = p3 + step;
+        } else {
+            interp1(c, x, (float)(uint32_t)pos * k, &out_stereo[2U * n]);
+            n++;
+            pos = p1;
         }
-        out_stereo[2U * n]      = a;
-        out_stereo[2U * n + 1U] = b;
-        n++;
-        pos += step;
     }
-    memcpy(rs->hist, &buf[DSP_BLOCK_FRAMES], sizeof(rs->hist));
-    rs->pos = pos - (double)DSP_BLOCK_FRAMES;
+    memcpy(buf, &buf[DSP_BLOCK_FRAMES], RS_TAPS * sizeof(buf[0]));
+    rs->pos = pos - end;
     return n;
 }
