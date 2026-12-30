@@ -39,7 +39,7 @@ static tusb_desc_device_t s_device = {
     .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
     .idVendor           = USB_VID,
     .idProduct          = USB_PID_51,
-    .bcdDevice          = 0x0112,       // 描述符有變更時遞增，讓電腦重新讀取
+    .bcdDevice          = 0x0113,       // 描述符有變更時遞增，讓電腦重新讀取
     .iManufacturer      = 1,
     .iProduct           = 2,
     .iSerialNumber      = 3,
@@ -202,7 +202,7 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
 {
     (void)langid;
     static const char *const str[] = {
-        NULL, "ESP32-P4 Audio Lab", NULL, "ESP32P4-HRTF-001", "ESP32-P4 HRTF Audio", "ESP32-P4 HRTF Console", "ESP32-P4 HRTF Remote",
+        NULL, "ESP32-P4 Audio Lab", NULL, "ESP32P4-HRTF-001", NULL, "ESP32-P4 HRTF Console", "ESP32-P4 HRTF Remote",
     };
     static uint16_t desc[32];
     uint32_t n = 0;
@@ -210,7 +210,7 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
         desc[1] = 0x0409;
         n = 1;
     } else if (index < sizeof(str) / sizeof(str[0])) {
-        const char *t = (index == 2) ? s_cur->product : str[index];
+        const char *t = str[index] ? str[index] : s_cur->product;       // 裝置與音訊介面 (macOS 顯示的是後者) 的名稱隨模式改變
         for (; t[n] && n < 31U; n++) {
             desc[1U + n] = (uint8_t)t[n];
         }
