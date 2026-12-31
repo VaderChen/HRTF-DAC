@@ -5,8 +5,8 @@
 #include "app_config.h"
 #include "lvgl.h"
 
-// 首頁上方卡片的視覺化。電平表由 ui_screen.c 以 LVGL 元件繪製，其餘四種在此
-typedef enum { VIS_METERS = 0, VIS_SPECTRUM, VIS_WAVE, VIS_FIELD, VIS_PHASE, VIS_COUNT } ui_vis_mode_t;
+// 首頁上方卡片的視覺化。電平表由 ui_screen.c 以 LVGL 元件繪製，其餘在 ui_vis.c 與 ui_deck.c
+typedef enum { VIS_METERS = 0, VIS_SPECTRUM, VIS_WAVE, VIS_FIELD, VIS_PHASE, VIS_CASSETTE, VIS_VINYL, VIS_COUNT } ui_vis_mode_t;
 
 typedef struct {
     lv_color_t       card, track, text, muted, accent, out, top;
@@ -19,6 +19,7 @@ typedef struct {
     uint32_t     rate;
     uint8_t      layout;
     bool         bypass;
+    bool         playing;                   // 來源正在播放：錄音帶與唱片轉動
     const float *in_db, *out_db;            // 已含回落的電平 (dB)
     float        floor_db;                  // 電平的最小值
 } ui_vis_data_t;

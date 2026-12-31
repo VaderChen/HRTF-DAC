@@ -1,6 +1,7 @@
 #include "ui_vis.h"
 #include "dsp_port.h"
 #include "hrtf_engine.h"
+#include "ui_deck.h"
 #include "ui_decor.h"
 #include "vis_dsp.h"
 
@@ -21,7 +22,10 @@
 #define WAVE_W      (PLOT_W - WAVE_X)
 #define LANE_H      ((PLOT_H - 12) / 2)
 #define PHASE_R     (PLOT_H / 2 - 2)    // 相位圖半徑
-#define PHASE_D     (2 * PHASE_R + 4)
+#define PHASE_RX    (PLOT_W / 2 - 2)    // 左右方向占滿寬度
+#define SIDE_BOOST  4.0f                // 左右方向最多比上下方向多放大的倍數
+#define PHASE_D     (2 * PHASE_RX + 4)
+#define AXIS_DOTS   14                  // 相位圖斜線的半邊點數
 #define CORR_W      240
 #define FIELD_CX    224                 // 聲場：聆聽者位置與喇叭所在橢圓的半徑
 #define FIELD_CY    (66 + PLOT_H / 2)
@@ -33,7 +37,8 @@ static uint32_t  s_mode;
 static lv_obj_t *s_pg[VIS_COUNT], *s_canvas[VIS_COUNT], *s_spk[AUDIO_IN_CHANNELS];
 static float   (*s_x)[2];               // 最近的輸出
 static uint8_t  *s_px;                  // A8 圖層，波形與相位圖共用
-static float     s_gain = 1.0f, s_corr, s_band[VIS_BANDS], s_peak[VIS_BANDS];
+static lv_area_t s_ink;                 // 相位圖中有內容的範圍
+static float     s_gain = 1.0f, s_side = 1.0f, s_corr, s_band[VIS_BANDS], s_peak[VIS_BANDS];
 static uint8_t   s_hold[VIS_BANDS];
 static int       s_quiet;               // 連續靜音的畫面數
 static int       s_layout;
@@ -79,7 +84,10 @@ static lv_obj_t *text(lv_obj_t *parent, const char *t, lv_color_t color, lv_alig
     lv_obj_set_style_text_color(l, color, 0);
     if (align == LV_ALIGN_CENTER) {         // (x, y) 為文字中心
         lv_obj_update_layout(l);
-        lv_obj_set_pos(l, x - lv_obj_get_width(l) / 2, y - lv_obj_get_height(l) / 2);
+        const int32_t w = lv_obj_get_width(l);
+        lv_obj_set_width(l, w + 4);         // 字的邊緣可能超出文字寬度 1 px，局部重畫剛好從那裡開始時 LVGL 不會畫
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_pos(l, x - w / 2 - 2, y - lv_obj_get_height(l) / 2);
     } else {
         lv_obj_align(l, align, x, y);
     }
@@ -115,16 +123,9 @@ static void disc(lv_layer_t *la, const lv_point_t *o, int32_t cx, int32_t cy, in
     rect(la, o, cx - r, cy - r, 2 * r + 1, 2 * r + 1, LV_RADIUS_CIRCLE, c, opa);
 }
 
-static void line(lv_layer_t *la, const lv_point_t *o, int32_t x1, int32_t y1, int32_t x2, int32_t y2)
-{
-    lv_draw_line_dsc_t d;
-    lv_draw_line_dsc_init(&d);
-    d.color = s_st.track;
-    d.width = 1;
-    d.p1 = (lv_point_precise_t){ o->x + x1, o->y + y1 };
-    d.p2 = (lv_point_precise_t){ o->x + x2, o->y + y2 };
-    lv_draw_line(la, &d);
-}
+// 點線的顏色與其中一點
+static lv_color_t dot_color(void) { return lv_color_mix(s_st.muted, s_st.card, 110); }
+static void dot(lv_layer_t *la, const lv_point_t *o, int32_t x, int32_t y, lv_color_t c) { rect(la, o, x - 1, y - 1, 2, 2, 0, c, LV_OPA_COVER); }
 
 static int32_t band_y(float db) { return TOP + (int32_t)lroundf((float)PLOT_H * db / VIS_FLOOR_DB); }
 static int32_t bar_y(uint32_t b)  { return LV_MIN(band_y(s_band[b]), TOP + PLOT_H - 2); }     // 長條頂端
@@ -163,9 +164,12 @@ static void draw_wave(lv_layer_t *la, const lv_point_t *o)
 
 static void draw_phase(lv_layer_t *la, const lv_point_t *o)
 {
-    const int32_t cx = LEFT + PLOT_W / 2, cy = TOP + PLOT_H / 2, d = PHASE_R / 2, x0 = cx - CORR_W / 2, y = AXIS_Y + 6;
-    line(la, o, cx - d, cy - d, cx + d, cy + d);
-    line(la, o, cx + d, cy - d, cx - d, cy + d);
+    const int32_t cx = LEFT + PLOT_W / 2, cy = TOP + PLOT_H / 2, dx = PHASE_RX / 2, dy = PHASE_R / 2, x0 = cx - CORR_W / 2, y = AXIS_Y + 6;
+    const lv_color_t axis = dot_color();
+    for (int32_t i = -AXIS_DOTS; i <= AXIS_DOTS; i++) {     // 只有左聲道或只有右聲道的方向
+        dot(la, o, cx + dx * i / AXIS_DOTS, cy + dy * i / AXIS_DOTS, axis);
+        dot(la, o, cx - dx * i / AXIS_DOTS, cy + dy * i / AXIS_DOTS, axis);
+    }
     rect(la, o, x0, y, CORR_W, 6, 3, s_st.track, LV_OPA_COVER);
     rect(la, o, cx, y - 3, 1, 12, 0, s_st.muted, LV_OPA_COVER);
     if (s_quiet < 2) {
@@ -187,10 +191,10 @@ static void draw_field(lv_layer_t *la, const lv_point_t *o)
 {
     const int n = (int)hrtf_layout_channels((uint32_t)s_layout);
     int32_t x, y;
-    const lv_color_t orbit = lv_color_mix(s_st.muted, s_st.card, 110);
+    const lv_color_t orbit = dot_color();
     for (int i = 0; i < 2 * ORBIT; i++) {               // 喇叭所在的軌道，以點線表示
         if (i < ORBIT || n > AUDIO_CH_TFL) {
-            rect(la, o, s_orbit[i].x - 1, s_orbit[i].y - 1, 2, 2, 0, orbit, LV_OPA_COVER);
+            dot(la, o, s_orbit[i].x, s_orbit[i].y, orbit);
         }
     }
     for (int pass = 0; pass < 2; pass++) {              // 先畫所有光暈，再畫喇叭，標示才不會被蓋住
@@ -212,7 +216,7 @@ static void draw_field(lv_layer_t *la, const lv_point_t *o)
 
 static void on_draw(lv_event_t *e)
 {
-    static void (*const fn[VIS_COUNT])(lv_layer_t *, const lv_point_t *) = {
+    static void (*const fn[VIS_CASSETTE])(lv_layer_t *, const lv_point_t *) = {
         [VIS_SPECTRUM] = draw_spectrum, [VIS_WAVE] = draw_wave, [VIS_FIELD] = draw_field, [VIS_PHASE] = draw_phase,
     };
     lv_area_t a;
@@ -258,7 +262,11 @@ void ui_vis_create(lv_obj_t *card, const ui_vis_style_t *style)
         lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
         lv_obj_remove_flag(p, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);      // 觸控交給卡片
         lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_event_cb(p, on_draw, LV_EVENT_DRAW_MAIN_END, (void *)(uintptr_t)m);
+        if (m >= VIS_CASSETTE) {
+            ui_deck_create(m, p, style, LEFT, TOP - 4, PLOT_W, PLOT_H + 26);
+        } else {
+            lv_obj_add_event_cb(p, on_draw, LV_EVENT_DRAW_MAIN_END, (void *)(uintptr_t)m);
+        }
         text(p, s_st.titles[m], s_st.muted, LV_ALIGN_TOP_LEFT, LEFT, 12);
     }
     for (size_t i = 0; i < sizeof(freq) / sizeof(freq[0]); i++) {
@@ -277,7 +285,7 @@ void ui_vis_create(lv_obj_t *card, const ui_vis_style_t *style)
     canvas(VIS_PHASE, LEFT + PLOT_W / 2 - PHASE_D / 2, PHASE_D);
     for (int i = 0; i < 2; i++) {
         const int32_t s = i ? 1 : -1;
-        text(s_pg[VIS_PHASE], i ? "R" : "L", s_st.text, LV_ALIGN_CENTER, LEFT + PLOT_W / 2 + s * (PHASE_R / 2 + 12), TOP + PLOT_H / 2 - PHASE_R / 2 - 12);
+        text(s_pg[VIS_PHASE], i ? "R" : "L", s_st.text, LV_ALIGN_CENTER, LEFT + PLOT_W / 2 + s * (PHASE_RX / 2 + 12), TOP + PLOT_H / 2 - PHASE_R / 2 - 12);
         text(s_pg[VIS_PHASE], i ? "+1" : "-1", s_st.muted, LV_ALIGN_CENTER, LEFT + PLOT_W / 2 + s * (CORR_W / 2 + 18), AXIS_Y + 9);
     }
     for (int c = 0; c < (int)AUDIO_IN_CHANNELS; c++) {
@@ -290,6 +298,7 @@ void ui_vis_create(lv_obj_t *card, const ui_vis_style_t *style)
 static void clear_canvas(void)
 {
     if (s_px) memset(s_px, 0, (size_t)PLOT_W * PLOT_H_MAX);
+    s_ink = (lv_area_t){ INT16_MAX, INT16_MAX, -1, -1 };
 }
 
 void ui_vis_show(uint32_t mode)
@@ -300,6 +309,9 @@ void ui_vis_show(uint32_t mode)
     for (uint32_t m = VIS_METERS + 1U; m < VIS_COUNT; m++) {
         if (m == s_mode) lv_obj_remove_flag(s_pg[m], LV_OBJ_FLAG_HIDDEN);
         else             lv_obj_add_flag(s_pg[m], LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_mode >= VIS_CASSETTE) {
+        ui_deck_show(s_mode);
     }
 }
 
@@ -316,11 +328,11 @@ static void redraw(int32_t x1, int32_t y1, int32_t x2, int32_t y2)
     lv_obj_invalidate_area(s_pg[s_mode], &a);
 }
 
-// 波形與相位圖放大到看得清楚：最多 8 倍，變大聲立即縮回，變小聲慢慢放大
-static void auto_gain(float pk)
+// 波形與相位圖放大到看得清楚：變大聲立即縮回，變小聲慢慢放大
+static void auto_gain(float *gain, float pk, float most)
 {
-    const float want = fminf(fmaxf(0.92f / fmaxf(pk, 1.0e-3f), 1.0f), 8.0f);
-    s_gain = want < s_gain ? want : s_gain + 0.04f * (want - s_gain);
+    const float want = fminf(fmaxf(0.92f / fmaxf(pk, 1.0e-3f), 1.0f), most);
+    *gain = want < *gain ? want : *gain + 0.04f * (want - *gain);
 }
 
 static void update_spectrum(uint32_t rate)
@@ -380,12 +392,31 @@ static void update_phase(uint32_t rate)
 {
     const uint32_t n = rate / 30U, stride = lv_canvas_get_draw_buf(s_canvas[VIS_PHASE])->header.stride;     // 一個畫面的樣本
     const float (*x)[2] = (const float (*)[2])s_x + VIS_FRAMES - n;
-    for (uint32_t i = 0, size = stride * (uint32_t)PLOT_H; i < size; i++) {
-        s_px[i] = (uint8_t)((s_px[i] * 150U) >> 8);                 // 前面的畫面逐漸淡出
+    const lv_area_t was = s_ink;
+    lv_area_t ink = { INT16_MAX, INT16_MAX, -1, -1 };
+    for (int32_t y = was.y1; y <= was.y2; y++) {                    // 前面的畫面逐漸淡出
+        uint8_t *q = s_px + (uint32_t)y * stride;
+        int32_t first = INT16_MAX, last = -1;
+        for (int32_t c = was.x1; c <= was.x2; c++) {
+            q[c] = (uint8_t)((q[c] * 150U) >> 8);
+            if (q[c]) {
+                first = LV_MIN(first, c);
+                last = c;
+            }
+        }
+        if (last >= 0) {
+            ink = (lv_area_t){ LV_MIN(ink.x1, first), LV_MIN(ink.y1, y), LV_MAX(ink.x2, last), y };
+        }
     }
-    const float k = 0.5f * s_gain * (float)PHASE_R, cx = (float)PHASE_D * 0.5f, cy = (float)PLOT_H * 0.5f;
+    // 音樂的左右差異通常遠小於共同的部分 (經過 HRTF 後更小)，因此左右方向另外放大，才看得出左右的動作
+    float side = 0.0f;
     for (uint32_t i = 0; i < n; i++) {
-        const float px = cx + k * (x[i][1] - x[i][0]) - 0.5f, py = cy - k * (x[i][1] + x[i][0]) - 0.5f;     // 上 = 同相，左右 = 反相
+        side = fmaxf(side, 0.5f * fabsf(x[i][1] - x[i][0]));
+    }
+    auto_gain(&s_side, side, SIDE_BOOST * s_gain);
+    const float kx = 0.5f * s_side * (float)PHASE_RX, k = 0.5f * s_gain * (float)PHASE_R, cx = (float)PHASE_D * 0.5f, cy = (float)PLOT_H * 0.5f;
+    for (uint32_t i = 0; i < n; i++) {
+        const float px = cx + kx * (x[i][1] - x[i][0]) - 0.5f, py = cy - k * (x[i][1] + x[i][0]) - 0.5f;     // 上 = 同相，左右 = 反相
         const int32_t ix = (int32_t)floorf(px), iy = (int32_t)floorf(py);
         if (ix < 0 || iy < 0 || ix + 1 >= PHASE_D || iy + 1 >= PLOT_H) {
             continue;
@@ -397,6 +428,13 @@ static void update_phase(uint32_t rate)
             uint8_t *t = q + (j >> 1) * stride + (j & 1);
             *t = (uint8_t)fminf((float)*t + 170.0f * w[j], 255.0f);
         }
+        ink = (lv_area_t){ LV_MIN(ink.x1, ix), LV_MIN(ink.y1, iy), LV_MAX(ink.x2, ix + 1), LV_MAX(ink.y2, iy + 1) };
+    }
+    s_ink = ink;
+    ink = (lv_area_t){ LV_MIN(ink.x1, was.x1), LV_MIN(ink.y1, was.y1), LV_MAX(ink.x2, was.x2), LV_MAX(ink.y2, was.y2) };
+    if (ink.x2 >= 0) {
+        const int32_t left = LEFT + PLOT_W / 2 - PHASE_D / 2;
+        redraw(left + ink.x1, TOP + ink.y1, left + ink.x2, TOP + ink.y2);
     }
     s_corr += 0.15f * (vis_correlation((const float (*)[2])s_x, VIS_FRAMES) - s_corr);
 }
@@ -448,6 +486,10 @@ static void update_field(const ui_vis_data_t *d)
 
 void ui_vis_update(const ui_vis_data_t *d)
 {
+    if (s_mode >= VIS_CASSETTE) {
+        ui_deck_update(s_mode, d->playing);
+        return;
+    }
     if (s_mode == VIS_METERS || !s_x || !s_px) {
         return;
     }
@@ -462,16 +504,16 @@ void ui_vis_update(const ui_vis_data_t *d)
         s_quiet = 161;
         return;
     }
-    auto_gain(pk);
+    auto_gain(&s_gain, pk, 8.0f);
     if (s_mode == VIS_SPECTRUM) {
         update_spectrum(d->rate);
         return;
     }
     if (s_mode == VIS_WAVE) {
         update_wave(d->rate);
+        lv_obj_invalidate(s_canvas[VIS_WAVE]);
     } else {
         update_phase(d->rate);
         redraw(LEFT + (PLOT_W - CORR_W) / 2, AXIS_Y, LEFT + (PLOT_W + CORR_W) / 2, AXIS_Y + 18);       // 相關係數
     }
-    lv_obj_invalidate(s_canvas[s_mode]);
 }

@@ -832,7 +832,8 @@ static void build_main(lv_obj_t *pg)
 
     const ui_vis_style_t vis = {
         .card = C_CARD, .track = C_TRACK, .text = C_TEXT, .muted = C_MUTED, .accent = C_ACCENT, .out = C_OUT, .top = C_TOP, .font = &s_f14, .plot_h = meter_h,
-        .titles = { [VIS_SPECTRUM] = TR(T_VIS_SPECTRUM), [VIS_WAVE] = TR(T_VIS_WAVE), [VIS_FIELD] = TR(T_VIS_FIELD), [VIS_PHASE] = TR(T_VIS_PHASE) },
+        .titles = { [VIS_SPECTRUM] = TR(T_VIS_SPECTRUM), [VIS_WAVE] = TR(T_VIS_WAVE), [VIS_FIELD] = TR(T_VIS_FIELD), [VIS_PHASE] = TR(T_VIS_PHASE),
+                    [VIS_CASSETTE] = TR(T_VIS_CASSETTE), [VIS_VINYL] = TR(T_VIS_VINYL) },
     };
     ui_vis_create(box, &vis);
     for (int32_t i = 0; i < (int32_t)VIS_COUNT; i++) {
@@ -1206,6 +1207,7 @@ void ui_screen_update(const ui_model_t *m)
     if (s_cur_page == PAGE_MAIN) {
         const ui_vis_data_t v = {
             .rate = m->scope_rate, .layout = s_shown.layout, .bypass = s_shown.bypass,
+            .playing = m->can_control ? s_play.shown : s_play.sound > 0U,       // 沒有可控制的來源時只能依聲音判斷
             .in_db = s_meter_db, .out_db = s_meter_db + AUDIO_IN_CHANNELS, .floor_db = METER_MIN,
         };
         ui_vis_update(&v);

@@ -62,7 +62,7 @@ This repository holds two independent firmware versions. Build the one that matc
 - **Channel count and status light:** the top right shows how many channels carry sound right now. Green means ready to play; when the light is red, the reason is shown.
 - **Playback control:** previous track, play/pause and next track. Over USB they act as the computer's media keys, and the icon follows the playback state.
 - **Sound tuning:** room, ambience, head size, front height, width, channel levels, bass and treble. You hear each change immediately, and each room remembers its own values.
-- **Appearance:** five visualizations, six themes, eight languages, four screen orientations and adjustable brightness.
+- **Appearance:** seven visualizations, six themes, eight languages, four screen orientations and adjustable brightness.
 
 <p align="center">
   <img src="p4_local_dac/hardware/landscape.en.png" alt="Landscape layout: main page and tuning page" width="900">

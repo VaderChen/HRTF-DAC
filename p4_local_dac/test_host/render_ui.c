@@ -8,6 +8,7 @@
 #include "hrtf_engine.h"
 #include "lvgl.h"
 #include "room_tuning.h"
+#include "ui_vis.h"
 #include "ui_screen.h"
 
 static uint32_t s_fb[480 * 800];
@@ -188,10 +189,14 @@ static int s_keys[MEDIA_KEYS];
 static void on_media(media_key_t k) { s_keys[k]++; }
 
 // 視覺化只重畫有變動的部分：畫面必須與整個重畫完全相同
-static bool same_as_full(lv_display_t *d)
+static bool same_as_full(lv_display_t *d, uint32_t vis)
 {
     static uint32_t partial[480 * 800];
+    lv_refr_now(d);
     memcpy(partial, s_fb, sizeof(s_fb));
+    if (vis >= VIS_CASSETTE) {
+        ui_vis_show(vis);           // 錄音帶與唱片：連同自己的畫布整張重畫
+    }
     lv_obj_invalidate(lv_screen_active());
     lv_refr_now(d);
     return memcmp(partial, s_fb, sizeof(s_fb)) == 0;
@@ -526,7 +531,7 @@ int main(int argc, char **argv)
     }
     p.bypass = false; hrtf_engine_set_params(&p);
     ui_screen_show_page(0);
-    for (uint8_t v = 1; v < 5; v++) {
+    for (uint8_t v = 1; v < VIS_COUNT; v++) {
         ui_prefs_t pv = prefs;
         pv.vis = v;
         lv_obj_clean(lv_screen_active());
@@ -551,10 +556,28 @@ int main(int argc, char **argv)
             }
             if (sound) engine_feed(12);
             run(1, &w);
-            same += same_as_full(d);
+            same += same_as_full(d, v);
         }
         CHECK(same == 400);
         printf("vis%u：%d / 400 個畫面與整個重畫相同\n", v, same);
+
+        // 錄音帶與唱片：播放時轉動，停止後慢慢停下並不再重畫；播完一面、換向後仍正確
+        if (v >= VIS_CASSETTE) {
+            static uint32_t before[480 * 800];
+            ui_model_t q = m;
+            memset(q.in_peak, 0, sizeof(q.in_peak));
+            run(60, &m); memcpy(before, s_fb, sizeof(s_fb)); run(1, &m); CHECK(memcmp(before, s_fb, sizeof(s_fb)) != 0);
+            run(200, &q); memcpy(before, s_fb, sizeof(s_fb)); run(30, &q); CHECK(memcmp(before, s_fb, sizeof(s_fb)) == 0);
+            run(60, &m); CHECK(memcmp(before, s_fb, sizeof(s_fb)) != 0);
+            const ui_vis_data_t on = { .rate = 48000, .playing = true };
+            same = 0;
+            for (int i = 1; i <= 40000; i++) {                  // 約 67 分鐘
+                s_ms += 100;
+                ui_vis_update(&on);
+                same += i % 1000 == 0 && same_as_full(d, v);
+            }
+            CHECK(same == 40);
+        }
     }
     return s_bad != 0;
 }
