@@ -21,6 +21,7 @@
 #include "hrtf_engine.h"
 #include "rate_conv.h"
 #include "room_tuning.h"
+#include "ui.h"
 #include "ui_rotate.h"
 #include "ui_text.h"
 #include "usb_audio.h"
@@ -295,7 +296,7 @@ static void print_status(void)
     if (airplay_describe(air, sizeof(air))) {
         out("%s", air);
     }
-    out("  CPU: core 0 %.0f%%, core 1 %.0f%%\r\n", s_core_load[0], s_core_load[1]);
+    out("  CPU: core 0 %.0f%%, core 1 %.0f%% | screen: uneven frames=%u\r\n", s_core_load[0], s_core_load[1], (unsigned)ui_get_uneven_frames());
     out("  RAM: internal free=%u min=%u largest=%u, PSRAM free=%u | up %u s\r\n",
         (unsigned)heap_caps_get_free_size(DMA_RAM), (unsigned)heap_caps_get_minimum_free_size(DMA_RAM),
         (unsigned)heap_caps_get_largest_free_block(DMA_RAM),

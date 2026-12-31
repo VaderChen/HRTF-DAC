@@ -2,7 +2,9 @@
 
 #include "bsp/esp-bsp.h"
 #include "bsp/touch.h"
+#include "esp_lcd_mipi_dsi.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "airplay.h"
 #include "audio_input.h"
 #include "audio_task.h"
@@ -26,6 +28,33 @@ static lv_display_t             *s_disp;
 static lv_indev_t               *s_touch;
 static uint8_t                   s_rot;         // 目前的方向；與設定不同時由 rotate_task 轉換
 static bool                      s_rotating;
+static volatile uint32_t         s_scans, s_scan_us;    // 面板的掃描次數與最近一次的時間 (µs)
+static uint32_t                  s_uneven;
+static bool                      s_drew;
+
+// 每掃描完一次：告知顯示驅動可換下一張，並記錄時間
+static bool IRAM_ATTR on_scan(esp_lcd_panel_handle_t panel, esp_lcd_dpi_panel_event_data_t *e, void *disp)
+{
+    (void)panel;
+    (void)e;
+    s_scan_us = (uint32_t)esp_timer_get_time();
+    s_scans++;
+    return esp_lv_adapter_display_notify_frame_buf_complete_from_isr(disp);
+}
+
+static bool IRAM_ATTR on_copied(esp_lcd_panel_handle_t panel, esp_lcd_dpi_panel_event_data_t *e, void *disp)
+{
+    (void)panel;
+    (void)e;
+    return esp_lv_adapter_display_notify_color_trans_done_from_isr(disp);
+}
+
+// on = false：移除顯示器之前先停止回呼
+static esp_err_t watch_scans(bool on)
+{
+    const esp_lcd_dpi_panel_event_callbacks_t cbs = { .on_color_trans_done = on ? on_copied : NULL, .on_frame_buf_complete = on ? on_scan : NULL };
+    return esp_lcd_dpi_panel_register_event_callbacks(s_panel, &cbs, s_disp);
+}
 
 static void on_touch(esp_lcd_touch_handle_t tp, uint16_t *x, uint16_t *y, uint16_t *strength, uint8_t *points, uint8_t max)
 {
@@ -34,6 +63,12 @@ static void on_touch(esp_lcd_touch_handle_t tp, uint16_t *x, uint16_t *y, uint16
     for (uint8_t i = 0; i < *points && i < max; i++) {
         ui_rotate_touch(s_rot, &x[i], &y[i]);
     }
+}
+
+static void on_render(lv_event_t *e)
+{
+    (void)e;
+    s_drew = true;
 }
 
 static void get_prefs(ui_prefs_t *p)
@@ -60,8 +95,12 @@ static bool open_display(uint8_t rot)
         },
         .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_TRIPLE_PARTIAL,
     };
+    ESP_ERROR_CHECK(esp_lv_adapter_set_default_display_idf_callback_registration_enabled(false));
     s_disp = esp_lv_adapter_register_display(&cfg);
     if (!s_disp) {
+        return false;
+    }
+    if (watch_scans(true) != ESP_OK) {
         return false;
     }
     s_rot = rot;
@@ -75,6 +114,7 @@ static bool open_display(uint8_t rot)
     ui_prefs_t prefs;
     get_prefs(&prefs);
     ui_screen_create(lv_display_get_screen_active(s_disp), &prefs);
+    lv_display_add_event_cb(s_disp, on_render, LV_EVENT_RENDER_START, NULL);
     bsp_display_unlock();
     return true;
 }
@@ -87,6 +127,8 @@ static void rotate_task(void *arg)
     ui_prefs_t p;
     get_prefs(&p);
     ESP_ERROR_CHECK(esp_lv_adapter_pause(-1));
+    vTaskDelay(pdMS_TO_TICKS(3U * UI_SCAN_US / 1000U));             // 等最後一張換上
+    ESP_ERROR_CHECK(watch_scans(false));
     if (esp_lv_adapter_unregister_display(s_disp) == ESP_OK) {      // 同時刪除整個畫面
         if (s_touch) {
             esp_lv_adapter_unregister_touch(s_touch);
@@ -96,6 +138,7 @@ static void rotate_task(void *arg)
         ESP_ERROR_CHECK(open_display(p.rot) ? ESP_OK : ESP_FAIL);   // 失敗時重新開機；新方向尚未存入，會以原方向啟動
     } else {
         ESP_LOGE(TAG, "display busy, rotation unchanged");
+        ESP_ERROR_CHECK(watch_scans(true));
         control_set_ui_prefs(p.lang, p.theme, p.vis, s_rot);
     }
     s_rotating = false;
@@ -103,9 +146,25 @@ static void rotate_task(void *arg)
     vTaskDelete(NULL);
 }
 
+// 立即畫出這一張，並安排下一張的時間。每張固定停留兩次掃描，轉動才會均勻：
+// 讓「畫完」落在兩次掃描的正中間，繪圖時間前後變動 8 ms 都不會多停或少停一次
+static void draw_in_step(lv_timer_t *t)
+{
+    static bool drew_last;
+    static uint32_t last_scan;
+    s_drew = false;
+    lv_refr_now(s_disp);
+    lv_timer_reset(lv_display_get_refr_timer(s_disp));      // 觸控造成的變動也等下一張一起畫
+    const uint32_t scan = s_scans, now = (uint32_t)esp_timer_get_time();
+    s_uneven += s_drew && drew_last && scan - last_scan != 2U;
+    drew_last = s_drew;
+    last_scan = scan;
+    const int32_t early = UI_SCAN_US / 2 - (int32_t)((now - s_scan_us) % UI_SCAN_US);
+    lv_timer_set_period(t, (uint32_t)(2 * UI_SCAN_US + early / 4 + 500) / 1000U);
+}
+
 static void on_timer(lv_timer_t *t)
 {
-    (void)t;
     audio_status_t a;
     usb_audio_status_t u;
     hrtf_meters_t m;
@@ -134,7 +193,10 @@ static void on_timer(lv_timer_t *t)
     if (p.rot != s_rot && !s_rotating) {
         s_rotating = xTaskCreatePinnedToCore(rotate_task, "rotate", ROTATE_TASK_STACK_SIZE, NULL, UI_TASK_PRIORITY, NULL, UI_TASK_CORE) == pdPASS;
     }
+    draw_in_step(t);
 }
+
+uint32_t ui_get_uneven_frames(void) { return s_uneven; }
 
 static void on_prefs(const ui_prefs_t *p)
 {
@@ -178,7 +240,7 @@ void ui_start(void)
         ESP_LOGE(TAG, "display init failed, audio keeps running");
         return;
     }
-    lv_timer_create(on_timer, 33, NULL);
+    lv_timer_create(on_timer, 2 * UI_SCAN_US / 1000, NULL);
     if (esp_lv_adapter_start() != ESP_OK) {
         ESP_LOGE(TAG, "LVGL task failed, audio keeps running");
         return;
