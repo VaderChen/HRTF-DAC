@@ -89,14 +89,24 @@ static lv_obj_t *text(lv_obj_t *parent, const char *t, lv_color_t color, lv_alig
 // =============================================================================
 // 繪圖 (o = 卡片左上角)
 // =============================================================================
+// 畫面分段重畫，每一段都會執行整個繪圖函式：不在這一段內的圖形不必送出
+static bool outside(const lv_layer_t *la, const lv_area_t *a)
+{
+    const lv_area_t *const c = &la->_clip_area;
+    return a->x1 > c->x2 || a->x2 < c->x1 || a->y1 > c->y2 || a->y2 < c->y1;
+}
+
 static void rect(lv_layer_t *la, const lv_point_t *o, int32_t x, int32_t y, int32_t w, int32_t h, int32_t radius, lv_color_t c, lv_opa_t opa)
 {
+    const lv_area_t a = { o->x + x, o->y + y, o->x + x + w - 1, o->y + y + h - 1 };
+    if (outside(la, &a)) {
+        return;
+    }
     lv_draw_rect_dsc_t d;
     lv_draw_rect_dsc_init(&d);
     d.bg_color = c;
     d.bg_opa = opa;
     d.radius = radius;
-    const lv_area_t a = { o->x + x, o->y + y, o->x + x + w - 1, o->y + y + h - 1 };
     lv_draw_rect(la, &d, &a);
 }
 
@@ -117,6 +127,8 @@ static void line(lv_layer_t *la, const lv_point_t *o, int32_t x1, int32_t y1, in
 }
 
 static int32_t band_y(float db) { return TOP + (int32_t)lroundf((float)PLOT_H * db / VIS_FLOOR_DB); }
+static int32_t bar_y(uint32_t b)  { return LV_MIN(band_y(s_band[b]), TOP + PLOT_H - 2); }     // 長條頂端
+static int32_t peak_y(uint32_t b) { return LV_MAX(band_y(s_peak[b]) - 4, TOP); }              // 峰值線
 
 static void draw_spectrum(lv_layer_t *la, const lv_point_t *o)
 {
@@ -131,12 +143,13 @@ static void draw_spectrum(lv_layer_t *la, const lv_point_t *o)
         rect(la, o, LEFT, band_y((float)db), (int32_t)VIS_BANDS * BAR_PITCH - (BAR_PITCH - BAR_W), 1, 0, s_st.track, LV_OPA_COVER);
     }
     for (int32_t b = 0; b < (int32_t)VIS_BANDS; b++) {
-        const int32_t x = LEFT + b * BAR_PITCH, y = LV_MIN(band_y(s_band[b]), TOP + PLOT_H - 2);
+        const int32_t x = LEFT + b * BAR_PITCH, y = bar_y((uint32_t)b);
         const lv_area_t a = { o->x + x, o->y + y, o->x + x + BAR_W - 1, o->y + TOP + PLOT_H - 1 };
-        lv_draw_rect(la, &d, &a);
-        const int32_t py = band_y(s_peak[b]) - 4;
-        if (py < y - 4) {
-            rect(la, o, x, LV_MAX(py, TOP), BAR_W, 2, 0, s_st.text, LV_OPA_COVER);
+        if (!outside(la, &a)) {
+            lv_draw_rect(la, &d, &a);
+        }
+        if (band_y(s_peak[b]) < y) {
+            rect(la, o, x, peak_y((uint32_t)b), BAR_W, 2, 0, s_st.text, LV_OPA_COVER);
         }
     }
 }
@@ -160,6 +173,16 @@ static void draw_phase(lv_layer_t *la, const lv_point_t *o)
     }
 }
 
+// 喇叭 (0 ~ 11) 與中央圓點 (其餘) 的半徑，含光暈
+static int32_t spk_r(int ch) { return ch >= AUDIO_CH_TFL ? 13 : 17; }
+static int32_t glow_r(int ch, float lvl)
+{
+    if (ch >= (int)AUDIO_IN_CHANNELS) {
+        return 8 + (int32_t)lroundf(lvl * 18.0f);
+    }
+    return spk_r(ch) + 1 + (int32_t)lroundf(lvl * (ch >= AUDIO_CH_TFL ? 10.0f : 14.0f));
+}
+
 static void draw_field(lv_layer_t *la, const lv_point_t *o)
 {
     const int n = (int)hrtf_layout_channels((uint32_t)s_layout);
@@ -172,20 +195,17 @@ static void draw_field(lv_layer_t *la, const lv_point_t *o)
     }
     for (int pass = 0; pass < 2; pass++) {              // 先畫所有光暈，再畫喇叭，標示才不會被蓋住
         for (int c = 0; c < n; c++) {
-            const bool top = c >= AUDIO_CH_TFL;
-            const int32_t r = top ? 13 : 17;
             spk_xy(c, s_layout, &x, &y);
             if (pass) {
-                disc(la, o, x, y, r, s_st.track, LV_OPA_COVER);
+                disc(la, o, x, y, spk_r(c), s_st.track, LV_OPA_COVER);
             } else if (s_lvl_in[c] > 0.02f) {
-                disc(la, o, x, y, r + 1 + (int32_t)lroundf(s_lvl_in[c] * (top ? 10.0f : 14.0f)), top ? s_st.top : s_st.accent,
-                     (lv_opa_t)(90.0f + 165.0f * s_lvl_in[c]));
+                disc(la, o, x, y, glow_r(c, s_lvl_in[c]), c >= AUDIO_CH_TFL ? s_st.top : s_st.accent, (lv_opa_t)(90.0f + 165.0f * s_lvl_in[c]));
             }
         }
     }
     const float out = fmaxf(s_lvl_out[0], s_lvl_out[1]);    // 中央圓點：聆聽位置，依輸出音量發光
     if (out > 0.02f) {
-        disc(la, o, FIELD_CX, FIELD_CY, 8 + (int32_t)lroundf(out * 18.0f), s_st.out, (lv_opa_t)(50.0f + 90.0f * out));
+        disc(la, o, FIELD_CX, FIELD_CY, glow_r((int)AUDIO_IN_CHANNELS, out), s_st.out, (lv_opa_t)(50.0f + 90.0f * out));
     }
     disc(la, o, FIELD_CX, FIELD_CY, 7, s_st.out, LV_OPA_COVER);
 }
@@ -286,6 +306,16 @@ void ui_vis_show(uint32_t mode)
 // =============================================================================
 // 更新
 // =============================================================================
+// 重畫目前頁面的一塊 (卡片座標，含邊界)。整頁約 13 ~ 17 萬個像素，每次都重畫會用滿一個核心，因此各圖只重畫有變動的部分
+static void redraw(int32_t x1, int32_t y1, int32_t x2, int32_t y2)
+{
+    lv_area_t p;
+    lv_obj_get_coords(s_pg[s_mode], &p);
+    const int32_t ox = p.x1 - INSET, oy = p.y1 - INSET;
+    const lv_area_t a = { ox + x1, oy + y1, ox + x2, oy + y2 };
+    lv_obj_invalidate_area(s_pg[s_mode], &a);
+}
+
 // 波形與相位圖放大到看得清楚：最多 8 倍，變大聲立即縮回，變小聲慢慢放大
 static void auto_gain(float pk)
 {
@@ -295,9 +325,12 @@ static void auto_gain(float pk)
 
 static void update_spectrum(uint32_t rate)
 {
+    enum { GROUP = 5 };                         // 五條一組重畫，區塊數遠低於 LVGL 的上限 (32，超過就會重畫整個畫面)
     float db[VIS_BANDS];
+    int32_t top = INT32_MAX;                    // 這一組有變動的最高點
     vis_spectrum(s_x, (float)rate, db);         // 覆寫 s_x，之後不可再使用
     for (uint32_t b = 0; b < VIS_BANDS; b++) {
+        const int32_t bar = bar_y(b), peak = peak_y(b);
         s_band[b] = fminf(fmaxf(db[b], s_band[b] - 2.0f), 0.0f);    // 約 60 dB/s 回落
         if (s_band[b] >= s_peak[b]) {
             s_peak[b] = s_band[b];
@@ -306,6 +339,15 @@ static void update_spectrum(uint32_t rate)
             s_hold[b]--;
         } else {
             s_peak[b] = fmaxf(s_peak[b] - 0.7f, s_band[b]);
+        }
+        if (bar_y(b) != bar || peak_y(b) != peak) {                 // 漸層隨長度伸縮，因此要一直重畫到底
+            top = LV_MIN(top, LV_MIN(LV_MIN(bar, bar_y(b)), LV_MIN(peak, peak_y(b))));
+        }
+        if (b % GROUP == GROUP - 1U || b == VIS_BANDS - 1U) {
+            if (top != INT32_MAX) {
+                redraw(LEFT + (int32_t)(b - b % GROUP) * BAR_PITCH, top, LEFT + (int32_t)b * BAR_PITCH + BAR_W - 1, TOP + PLOT_H - 1);
+            }
+            top = INT32_MAX;
         }
     }
 }
@@ -379,15 +421,29 @@ static void update_field(const ui_vis_data_t *d)
             lv_obj_set_style_text_opa(s_spk[c], s_bypass ? LV_OPA_40 : LV_OPA_COVER, 0);
         }
     }
-    bool moved = false;
+    float out = -1.0f;                              // 中央圓點有變動時，新舊電平的較大者
     for (int c = 0; c < (int)(AUDIO_IN_CHANNELS + AUDIO_OUT_CHANNELS); c++) {
         const bool in = c < (int)AUDIO_IN_CHANNELS;
         float *lvl = in ? &s_lvl_in[c] : &s_lvl_out[c - (int)AUDIO_IN_CHANNELS];
         const float db = in ? d->in_db[c] : d->out_db[c - (int)AUDIO_IN_CHANNELS], x = fminf(fmaxf(1.0f - db / d->floor_db, 0.0f), 1.0f);
-        moved |= x * x != *lvl;                      // 平方：拉開大小聲的差距
-        *lvl = x * x;
+        const float now = x * x, big = fmaxf(now, *lvl);    // 平方：拉開大小聲的差距
+        if (now == *lvl) {
+            continue;
+        }
+        *lvl = now;
+        if (!in) {
+            out = fmaxf(out, big);
+        } else if (c < (int)hrtf_layout_channels((uint32_t)s_layout)) {
+            const int32_t r = glow_r(c, big);
+            int32_t cx, cy;
+            spk_xy(c, s_layout, &cx, &cy);
+            redraw(cx - r, cy - r, cx + r, cy + r);
+        }
     }
-    if (moved) lv_obj_invalidate(s_pg[VIS_FIELD]);
+    if (out >= 0.0f) {
+        const int32_t r = glow_r((int)AUDIO_IN_CHANNELS, out);
+        redraw(FIELD_CX - r, FIELD_CY - r, FIELD_CX + r, FIELD_CY + r);
+    }
 }
 
 void ui_vis_update(const ui_vis_data_t *d)
@@ -407,8 +463,15 @@ void ui_vis_update(const ui_vis_data_t *d)
         return;
     }
     auto_gain(pk);
-    if (s_mode == VIS_SPECTRUM)  update_spectrum(d->rate);
-    else if (s_mode == VIS_WAVE) update_wave(d->rate);
-    else                         update_phase(d->rate);
-    lv_obj_invalidate(s_pg[s_mode]);
+    if (s_mode == VIS_SPECTRUM) {
+        update_spectrum(d->rate);
+        return;
+    }
+    if (s_mode == VIS_WAVE) {
+        update_wave(d->rate);
+    } else {
+        update_phase(d->rate);
+        redraw(LEFT + (PLOT_W - CORR_W) / 2, AXIS_Y, LEFT + (PLOT_W + CORR_W) / 2, AXIS_Y + 18);       // 相關係數
+    }
+    lv_obj_invalidate(s_canvas[s_mode]);
 }

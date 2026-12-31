@@ -187,6 +187,16 @@ static void on_prefs(const ui_prefs_t *p) { s_got = *p; s_calls++; }
 static int s_keys[MEDIA_KEYS];
 static void on_media(media_key_t k) { s_keys[k]++; }
 
+// 視覺化只重畫有變動的部分：畫面必須與整個重畫完全相同
+static bool same_as_full(lv_display_t *d)
+{
+    static uint32_t partial[480 * 800];
+    memcpy(partial, s_fb, sizeof(s_fb));
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(d);
+    return memcmp(partial, s_fb, sizeof(s_fb)) == 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : ".";
@@ -524,6 +534,27 @@ int main(int argc, char **argv)
         for (int i = 0; i < 63; i++) { engine_feed(12); ui_screen_update(&m); s_ms += 33; lv_timer_handler(); }
         char q[512]; snprintf(q, sizeof(q), "%s/vis%u.raw", dir, v);
         FILE *f = fopen(q, "wb"); fwrite(s_fb, 1, sizeof(s_fb), f); fclose(f);
+
+        // 大小聲變化、停止再繼續，並在中途更換聲道格式與 BYPASS
+        ui_model_t w = m;
+        int same = 0;
+        for (int i = 0; i < 400; i++) {
+            const bool sound = i / 60 % 4 != 3;
+            for (int c = 0; c < (int)AUDIO_IN_CHANNELS; c++) {
+                w.in_peak[c] = sound && (i < 200 || c < 2) ? powf(10.0f, (-14.0f + 8.0f * sinf((float)i * 0.9f + (float)c) + 5.0f * sinf((float)i * 2.3f)) / 20.0f) : 0.0f;
+            }
+            for (int c = 0; c < (int)AUDIO_OUT_CHANNELS; c++) w.out_peak[c] = 0.5f * w.in_peak[c];
+            if (i == 260 || i == 300 || i == 340) {
+                p.layout = i == 260 ? HRTF_LAYOUT_51 : HRTF_LAYOUT_714;
+                p.bypass = i == 300;
+                hrtf_engine_set_params(&p);
+            }
+            if (sound) engine_feed(12);
+            run(1, &w);
+            same += same_as_full(d);
+        }
+        CHECK(same == 400);
+        printf("vis%u：%d / 400 個畫面與整個重畫相同\n", v, same);
     }
-    return 0;
+    return s_bad != 0;
 }
