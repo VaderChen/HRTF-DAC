@@ -12,29 +12,25 @@ ESP32-P4 版 (p4_local_dac) 雙耳房間脈衝響應 (BRIR) 資料產生器
   3. 低頻 (<200 Hz) 直接以物理極限 0 dB 取代喇叭滾降區，不再需要執行期 IIR 低頻擱架。擴散場均衡以全頻段 0 dB 為基準，
      因此低頻與中頻等量；19 kHz 以上量測資料不可用，維持 19 kHz 的數值。
   4. 可選的音色校正：左右耳套用同一條增益曲線，保留 ILD / ITD，只壓低整體頻譜染色。
-  5. 另外收錄 S3 版的三種 224-tap 算法 (直達音濾波)，與 P4 版 Profile 共用房間模型，供實機切換比較。
-  6. 早期反射由鏡像聲源法計算，每一道反射都用「它自己入射方向」的 KEMAR 實測 HRTF 濾波，再逐聲道修正反射與直達音相加的染色。
-  7. 天花板聲道 (7.1.4) 有自己的直達音與前 10.7 ms 的反射。
-  8. Over-Ear (耳罩式耳機專用)：聲音會再經過聆聽者自己的耳廓，因此不直接使用 KEMAR 的耳廓細節，並另存一組早期反射
+  5. 早期反射由鏡像聲源法計算，每一道反射都用「它自己入射方向」的 KEMAR 實測 HRTF 濾波，再逐聲道修正反射與直達音相加的染色。
+  6. 天花板聲道 (7.1.4) 有自己的直達音與前 10.7 ms 的反射。
+  7. Over-Ear (耳罩式耳機專用)：聲音會再經過聆聽者自己的耳廓，因此不直接使用 KEMAR 的耳廓細節，並另存一組早期反射
        - 以「正前方」為基準：前方音色維持平坦，側、後、高處只加上「與正前方的頻譜差異」，分得出前後與高低
        - 反射只留 ITD 與平滑的 ILD
        - 前方直達音在 7 kHz 做凹陷 (這個頻帶愈強，聲音聽起來愈高)
        - 反射改為 200 Hz 高通、部分散射，直達 / 殘響比與殘響時間重新設定
-  9. 左右喇叭合成的中間聲音另作音色修正 (執行期 center_eq.c，這裡只計算參數)，S3 的三種算法除外。
+  8. 左右喇叭合成的中間聲音另作音色修正 (執行期 center_eq.c，這裡只計算參數)。
 
 用法:
   python3 tools/generate_brir_p4.py --kemar-dir <full 解壓目錄> --out p4_local_dac/main/brir_data.bin
 """
 import argparse
 import math
-import re
 import struct
 import wave
 from pathlib import Path
 
 import numpy as np
-
-import generate_hrir_profiles as s3      # S3 版的算法
 
 FS_SRC = 44100
 RATES = (44100, 48000)
@@ -54,14 +50,14 @@ N_REF = 5       # 響度與房間能量以 5.1 的五個聲道為基準，兩種
 
 # (名稱, 耳廓, 音色校正強度 0=完全保留實測頻譜 .. 1=雙耳能量和完全平坦)
 PROFILES = [
+    ("Original", "L", 0.00),
     ("Natural", "L", 0.50),
     ("Music", "L", 0.90),
-    ("Measured", "L", 0.00),
     ("LargeEar", "R", 0.50),
 ]
 
 # 耳罩式耳機用：前方喇叭 ±22 度 (30 度在耳機上容易聽成在兩側)，天花板反射減弱 (低頻, 高頻)，避免把聲音往上拉
-OVER_EAR_NAME = "Over-Ear"          # 排在 S3 算法之後
+OVER_EAR_NAME = "Over-Ear"          # 排在 PROFILES 之後
 OVER_EAR_CHANNELS = [(n, math.copysign(22.0, a) if n in ("FL", "FR") else a, w) for n, a, w in CHANNELS]
 OVER_EAR_CEILING = (0.38, 0.24)
 
@@ -78,13 +74,6 @@ OVER_EAR_FC_ER = 1 / FC_ER_GAIN         # 這裡補回：太乾的正前方聲�
 # 房間：(RT60, 反射 / 直達 dB, 晚期殘響 / 直達 dB)，五個聲道的平均能量比
 # 文獻：正前方聲音的直達 / 殘響比到 11 dB 左右就不再明確位於頭外；人聲偏好較乾
 OVER_EAR_ROOMS = {"Studio": (0.25, -9.5, -14.0), "Cinema": (0.32, -7.5, -10.5), "Hall": (0.90, -6.5, -7.0)}
-
-# S3 版的 224-tap 算法 (接在 PROFILES 之後，順序與 hrtf_profile_t 一致)；128-tap 的 DF+ / DF Raw 不收錄
-S3_NAMES = ["HD Std", "HD Large", "Spherical"]
-S3_COEFFS = Path(__file__).resolve().parent.parent / "std_local_dac/main/hrir_coeffs.h"
-S3_LEAD = 8                 # 時間對齊後保留的前置樣本 (S3 濾波器不是最小相位，主峰前仍有少量能量)
-# S3 執行期的低頻擱架 (alpha, boost)，直接併入濾波器
-S3_SHELF = {0: (0.0204, 1.10), 1: (0.0204, 1.10)}
 
 # level = (反射 / 直達, 晚期殘響 / 直達) dB，五個聲道平均
 # 房間：尺寸 (寬x, 深y, 高z)、聆聽者位置、喇叭距離、六個表面的 (低頻, 高頻) 反射係數、RT60
@@ -343,61 +332,6 @@ def build_direct(hs, alpha: float, taps: int = DIRECT_TAPS, channels=CHANNELS, e
         mean = 0.5 * (tl + tr)
         toa[c] = np.array([tl - mean, tr - mean]) / FS_SRC
     return irs, toa
-
-
-# ---------------------------------------------------------------------------
-# S3 版的 224-tap 算法
-# ---------------------------------------------------------------------------
-def s3_header_ir(profile: int, ch: str, ear: str) -> np.ndarray:
-    """讀回 S3 韌體使用中的係數 (檔案內為時間反轉)"""
-    m = re.search(rf"hrir_p{profile}_{ch}_{ear}\[[^\]]*\]\s*=\s*\{{([^}}]*)\}}", S3_COEFFS.read_text(encoding="utf-8"))
-    return np.array([float(x) for x in re.findall(r"-?\d+\.\d+", m.group(1))])[::-1]
-
-
-def build_s3(root: Path):
-    """回傳與 build_direct 相同格式的三組 (irs, toa)；濾波器頻譜與相位維持 S3 原樣，只把 ITD 抽出來供頭圍調整"""
-    raw = [dict() for _ in S3_NAMES]
-    for name, az, _ in CHANNELS:
-        a = int(round(az))
-        # 左右耳都取自同一耳廓：左耳 = 聲源在 az，右耳 = 鏡像 -az (R 耳檔案的方位角相反)
-        raw[0][name] = f"L0e{a % 360:03d}a.wav", f"L0e{-a % 360:03d}a.wav"
-        raw[1][name] = f"R0e{-a % 360:03d}a.wav", f"R0e{a % 360:03d}a.wav"
-        raw[2][name] = s3.synthesize_spherical_ultra_pair(az)
-    for p, ear in ((0, "L"), (1, "R")):
-        raw[p] = s3.build_ultra_kemar_profile(root, ear, [(k, v[0], v[1]) for k, v in raw[p].items()])
-
-    out, worst = [], []
-    for p, prof in enumerate(raw):
-        irs, toa = np.zeros((len(CHANNELS), 2, DIRECT_TAPS)), np.zeros((len(CHANNELS), 2))
-        scale = np.linalg.norm(s3_header_ir(p, "fc", "l")) / np.linalg.norm(prof["FC"][0])
-        w = 0.0
-        for c, (name, _, _) in enumerate(CHANNELS):
-            for e in range(2):
-                h = np.zeros(DIRECT_TAPS + 64)
-                src = prof[name][e]
-                h[:len(src)] = src
-                if name.lower() in ("fl", "fr", "fc", "sl", "sr"):      # 與 S3 韌體係數逐點比對
-                    ref = s3_header_ir(p, name.lower(), "lr"[e])
-                    w = max(w, np.linalg.norm(h[:len(ref)] * scale - ref) / np.linalg.norm(ref))
-                if p in S3_SHELF:
-                    alpha, boost = S3_SHELF[p]
-                    lp, y = 0.0, np.empty_like(h)
-                    for i, v in enumerate(h):
-                        lp += alpha * (v - lp)
-                        y[i] = v + boost * lp
-                    h = y
-                H = np.fft.rfft(h, N_FFT)
-                t = toa_samples(h, np.fft.irfft(min_phase(np.abs(H)), N_FFT)[:512])
-                H = H * np.exp(2j * np.pi * np.fft.rfftfreq(N_FFT) * (t - S3_LEAD))
-                x = np.fft.irfft(H, N_FFT)[:DIRECT_TAPS]
-                x[-32:] *= 0.5 + 0.5 * np.cos(np.linspace(0, np.pi, 32))
-                irs[c, e], toa[c, e] = x, t
-            toa[c] = (toa[c] - toa[c].mean()) / FS_SRC
-        worst.append(20 * math.log10(max(w, 1e-9)))
-        out.append((irs, toa))
-    print("[S3] 與 S3 韌體係數的最差誤差 (dB): " + " ".join(f"{n}={v:.0f}" for n, v in zip(S3_NAMES, worst)))
-    assert max(worst) < -60, "S3 算法與韌體係數不一致"
-    return out
 
 
 # ---------------------------------------------------------------------------
@@ -693,13 +627,13 @@ def main() -> None:
     direct, toas, top_direct, top_toas = [], [], [], []
     head_only, front_ref = HeadOnlySet(sets["L"]), FrontRefSet(sets["L"])
     raw = kemar["L"]
-    built = [build_direct(sets[pinna], alpha) for _, pinna, alpha in PROFILES] + build_s3(args.kemar_dir)
+    built = [build_direct(sets[pinna], alpha) for _, pinna, alpha in PROFILES]
     built.append(build_direct(front_ref, 0.0, channels=OVER_EAR_CHANNELS, raw=raw, dip=OVER_EAR_DIP))
-    names = [n for n, _, _ in PROFILES] + S3_NAMES + [OVER_EAR_NAME]
+    names = [n for n, _, _ in PROFILES] + [OVER_EAR_NAME]
     er_set = [int(n == OVER_EAR_NAME) for n in names]       # 每個 Profile 使用哪一組早期反射
-    # 天花板聲道：KEMAR 系列用各自的耳廓；S3 算法沒有高度資料，以 P4 版的濾波器代替；Over-Ear 以正前方為基準
+    # 天花板聲道：KEMAR 系列用各自的耳廓；Over-Ear 以正前方為基準
     tops = [(sets[pinna], min(alpha, 0.5)) for _, pinna, alpha in PROFILES]
-    tops += [(sets["L"], 0.5), (sets["R"], 0.5), (sets["L"], 0.5), (front_ref, 0.0)]
+    tops.append((front_ref, 0.0))
     for name, (irs, toa), (hs, alpha) in zip(names, built, tops):
         # 響度正規化：五個聲道的平均雙耳功率 = 1
         p = np.mean([pink_power(irs[c], FS_SRC) for c in range(N_REF)])
@@ -711,7 +645,7 @@ def main() -> None:
         top_toas.append(t_toa)
         itd = np.concatenate([toa[:, 1] - toa[:, 0], t_toa[:, 1] - t_toa[:, 0]]) * 1e6
         print(f"[profile {name:9s}] ITD(us) " + " ".join(f"{n}={v:+.0f}" for (n, *_), v in zip(CHANNELS + TOPS, itd)))
-    over = names.index(OVER_EAR_NAME)
+    over, natural = names.index(OVER_EAR_NAME), names.index("Natural")
 
     ers, top_ers, room_info = [], [], []
     def soft_ceiling(room):
@@ -732,8 +666,8 @@ def main() -> None:
         else:                                           # 各 Profile 的低頻相同，以 Natural 為準
             rt60, (t_er, t_late) = room["rt60"], room["level"]
             k = 10 ** (t_er / 20) / math.sqrt(np.mean([pink_power(x[:, :4096], FS_SRC) for x in er[:N_REF]]))
-            er = tune_room(er * k, direct[0], toas[0], hs.freqs, *ER_SHAPE, fc_gain=FC_ER_GAIN)
-            top_er = tune_room(top_er * k, top_direct[0], top_toas[0], hs.freqs, *TOP_ER_SHAPE)
+            er = tune_room(er * k, direct[natural], toas[natural], hs.freqs, *ER_SHAPE, fc_gain=FC_ER_GAIN)
+            top_er = tune_room(top_er * k, top_direct[natural], top_toas[natural], hs.freqs, *TOP_ER_SHAPE)
         e = [pink_power(er[c, :, :4096], FS_SRC) for c in range(len(CHANNELS))]
         print(f"[room {room['name']:7s}] 早期反射 / 直達 (dB): " +
               " ".join(f"{n}={10 * math.log10(v):+.1f}" for (n, *_), v in zip(CHANNELS, e)))
@@ -755,10 +689,7 @@ def main() -> None:
         room_info.append((rt, rho0, e_er, e_late, OVER_EAR_ER_HP if kind == 1 else 0.0))
         print(f"    鏡像聲源衰減 RT60 估計 {slope:.2f} s (設定 {rt} s)，晚期殘響 / 直達 {10 * math.log10(e_late):+.1f} dB")
 
-    center = np.zeros((len(names), 5))
-    center[:, 0], center[:, 2], center[:, 3] = 500.0, 2000.0, 1.0       # 增益 0 dB = 停用
-    for i in [*range(len(PROFILES)), over]:                             # S3 算法維持原樣
-        center[i] = fit_center(direct[i], toas[i], ers[er_set[i] * len(ROOMS)], sets["L"].freqs)
+    center = [fit_center(direct[i], toas[i], ers[er_set[i] * len(ROOMS)], sets["L"].freqs) for i in range(len(names))]
 
     coh = sets["L"].diffuse_coherence()
     f = sets["L"].freqs

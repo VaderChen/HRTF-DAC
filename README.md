@@ -38,7 +38,7 @@
 | USB 輸入 | 5.1，16-bit / 44.1 kHz | 5.1 / 7.1 / 7.1.4（試驗）可切換，24-bit / 44.1、48 kHz；立體聲（無 HRTF）24、32-bit / 44.1～384 kHz |
 | DAC 輸出 | 與輸入相同 | 與輸入相同，或固定為 44.1～384 kHz |
 | AirPlay | 無 | 立體聲（經板載 Wi-Fi，尚未實機驗證；需自行準備一個 Apple 相容檔案，見 P4 說明） |
-| HRTF 濾波 | 最高 224 taps，5 種模型 | 1536 taps（含早期反射），8 種 Profile |
+| HRTF 濾波 | 最高 224 taps，5 種模型 | 1536 taps（含早期反射），6 種 Profile |
 | 螢幕 | 128×64 OLED（選配） | 4.3 吋觸控螢幕（板載） |
 | DAC | PCM5102A，或不接 DAC 直接 PDM 輸出 | PCM5102A |
 | 編譯工具 | PlatformIO 或 ESP-IDF | ESP-IDF 6.1 以上 |
@@ -88,6 +88,7 @@
 │   └── rx_wifi_dac/                    # 接收端 (RX)：ESP32/S3 -> Jitter Buffer + ASRC -> PCM5102A
 └── tools/
     ├── generate_brir_p4.py             # ESP32-P4 版 BRIR 資料產生器
+    ├── add_ku100_profile.py            # 把 KU100 (SADIE II) 加入 ESP32-P4 版 BRIR 資料
     ├── generate_halfband_p4.py         # ESP32-P4 版取樣率轉換濾波器產生器
     ├── generate_hrir_profiles.py       # MIT 512-tap 母帶全球面 DF-EQ / 球面繞射 -> 5 組 224-tap HRIR 產生器
     └── kemar_to_header.py              # 舊版單一模型 KEMAR WAV 轉換腳本

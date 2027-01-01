@@ -261,20 +261,20 @@ Apple 裝置連線時會檢查一份固定資料（FairPlay setup 回應，580 b
 
 ## 聲音設定
 
-PROFILE 八選一：
+PROFILE 六選一：
 
 | Profile | 特性 |
 |---|---|
+| Original（畫面顯示「原音」） | 完整保留 KEMAR 實測頻譜，方向線索最強、染色也最多。仍會做 HRTF，不是直通 |
 | Natural（預設） | 方向感與音色平衡 |
 | Music | 音色最平坦 |
-| Measured | 完整保留 KEMAR 實測頻譜，方向線索最強、染色也最多 |
 | Large Ear | KEMAR 大耳廓 |
-| HD Std | S3 版的 KEMAR Ultra-HD Std（224 taps） |
-| HD Large | S3 版的 KEMAR Ultra-HD Large（224 taps，大耳廓） |
-| Spherical | S3 版的 Spherical Hi-Fi Ultra（224 taps，球形頭模型） |
 | Over-Ear（畫面顯示「耳罩式專用」） | 耳罩式耳機專用：前方不加假人頭的耳廓特徵，喇叭角度改為 ±22°，並降低高度、修正中間聲音與房間的染色，見「Over-Ear」。尚未經過聽測 |
+| KU100 | Neumann KU100 假人頭（SADIE II 資料庫），處理方式與 Natural 相同，只換量測資料。尚未經過聽測 |
 
-HD Std、HD Large、Spherical 的直達音濾波器與 S3 韌體的係數相同（含 S3 執行期的低頻補償），7.1 需要的角度以同一套公式產生；房間、殘響、限幅等處理用 P4 版，因此整體聲音不會與 S3 完全一樣。S3 的 128-tap 模型（DF+、DF Raw）沒有收錄。
+舊版的 Measured 改名為 Original。沿用 S3 版濾波器的 HD Std、HD Large、Spherical 已移除；原本選用它們的設定，HD Large 會改為 Large Ear，另外兩種改為 Natural。
+
+每個人的耳朵形狀不同，適合的假人頭也不同。KEMAR 系列的前後或高低聽起來不準時，可以試試 KU100。它的直達音、早期反射與天花板聲道都來自 KU100；房間大小、殘響時間與音量和 Natural 相同，雙耳時間差也縮放到相同的頭圍，因此「頭圍」設定的意義不變。晚期殘響仍使用 KEMAR 的擴散場特性。
 
 覺得前方的聲音偏高、像從頭頂傳來時，可改用 Over-Ear。耳罩式耳機的聲音會再經過自己的耳廓，與假人頭的耳廓特徵疊在一起，容易讓位置偏高。Over-Ear 使用自己的一組早期反射，天花板反射較弱；所有模式都適用。前方仍偏高時，把 Tune 頁的「前方高度」往負的方向調。
 
@@ -349,7 +349,7 @@ Tune 頁可選房間（Off、Studio（預設）、Cinema、Hall），並調整�
 ## 演算法
 
 ```
-USB 24-bit ─ 中間聲音修正 (S3 的三種 Profile 除外)
+USB 24-bit ─ 中間聲音修正
            ├ 直達音 + 早期反射：10 條 (5.1) 或 14 條 (7.1) 1536-tap BRIR (頻域分割卷積, 區塊 128)
            │   7.1.4：前方 6 條 1536 taps、側與後 8 條 1024 taps、天花板 8 條 512 taps
            ├ 晚期殘響：16 線 FDN，雙耳相干度依 KEMAR 擴散場
@@ -409,7 +409,7 @@ Over-Ear 與其他 Profile 不同的地方：
 | 後方與天花板 | 前方維持平坦，其他方向加上 KEMAR 在該方向與正前方的頻譜差，讓前後與上下的音色有差別 |
 | 房間 | 反射與殘響切除 200 Hz 以下，反射改得較分散；重新設定三個房間的反射量與殘響長度。逐聲道修正反射染色的做法，所有 Profile 都有 |
 
-中間聲音的修正也用在 Natural、Music、Measured、Large Ear，參數各自計算；HD Std、HD Large、Spherical 維持 S3 的原樣。離線量測（前左與前右播放相同聲音時，頻譜與單側播放的差異，80 Hz～12 kHz 的標準差）：
+所有 Profile 都有中間聲音的修正，參數各自計算。離線量測（前左與前右播放相同聲音時，頻譜與單側播放的差異，80 Hz～12 kHz 的標準差）：
 
 | 房間 | 修正前（Over-Ear） | Over-Ear | Natural | Music |
 |---|---|---|---|---|
@@ -436,7 +436,15 @@ AirPlay 的三項測試在 `test_host/airplay/`，編譯指令寫在各檔案開
 | `test_rules.c` | 時間換算、緩衝區與設定網頁的輸入檢查 |
 | `test_switch.c` | 任意時機切換 USB 與 AirPlay、Wi-Fi 任意斷線時，服務的啟停順序與音量歸屬 |
 
-重新產生 BRIR：`python3 tools/generate_brir_p4.py --kemar-dir <KEMAR full 資料夾> --out p4_local_dac/main/brir_data.bin`（在專案根目錄執行）。取樣以 20-bit 區塊浮點存放，左右鏡像的直達音只存一份。取樣率轉換的係數 `main/rate_conv_coef.h` 由 `python3 tools/generate_halfband_p4.py` 產生（需要 numpy、scipy）。
+重新產生 BRIR：`python3 tools/generate_brir_p4.py --kemar-dir <KEMAR full 資料夾> --out p4_local_dac/main/brir_data.bin`（在專案根目錄執行）。取樣以 20-bit 區塊浮點存放，左右鏡像的直達音只存一份。KU100 不在這支程式內，重新產生後要再加入一次（需要 numpy、h5py；原有 Profile 的資料不會改變）：
+
+```bash
+python3 tools/add_ku100_profile.py --sofa <D1_48K_24bit_256tap_FIR_SOFA.sofa> --bin p4_local_dac/main/brir_data.bin
+```
+
+SOFA 檔在 [SADIE II 下載頁](https://zenodo.org/records/12092466)的 `D1_HRIR_SOFA.zip` 內。
+
+取樣率轉換的係數 `main/rate_conv_coef.h` 由 `python3 tools/generate_halfband_p4.py` 產生（需要 numpy、scipy）。
 
 ## 修改畫面文字或新增語言
 
@@ -451,15 +459,18 @@ python3 ../tools/generate_ui_font.py
 ## 已知事項
 
 - 已在實機與 macOS 上確認：USB 5.1、7.1、7.1.4 播放與聲道對應，48 kHz 與 44.1 kHz，立體聲 8 種取樣率與 24／32-bit 逐樣本一致，8 種輸出取樣率，模式、Profile 與房間切換，畫面旋轉，DAC 輸出，系統音量雙向同步，AirPlay 的 Wi-Fi 設定網路。
-- 尚未確認：AirPlay 的連線與播放、Windows、旋轉後的觸控位置，以及 Over-Ear、前方高度與 7.1.4 天花板聲道的聽感。
+- 尚未確認：AirPlay 的連線與播放、Windows、旋轉後的觸控位置，以及 Over-Ear、KU100、前方高度與 7.1.4 天花板聲道的聽感。
 - 電腦把 5.1、7.1、7.1.4、立體聲視為不同裝置，各自記住音量。第一次連上時板子的音量為 -20 dB，但電腦可能套用自己記住的值，請先確認再播放。
 - 手機在立體聲模式可能會自動把音量調低，見「用手機聽立體聲會變小聲」。
-- 所有 KEMAR 的 Profile 低頻都是平的。舊版的 Natural、Large Ear 在 100 Hz 以下多約 4 dB，Measured 多約 8 dB；想要較多低音時，請用 Tune 頁的低音滑桿。
+- 所有 KEMAR 與 KU100 的 Profile 低頻都是平的。舊版的 Natural、Large Ear 在 100 Hz 以下多約 4 dB，Measured（現在的 Original）多約 8 dB；想要較多低音時，請用 Tune 頁的低音滑桿。
 - 直通模式沒有限幅：音量接近最大、許多聲道同時很大聲時，混音可能超過滿刻度而失真。
 - `CONFIG_SPIRAM_XIP_FROM_PSRAM` 必須關閉：開啟時約 20% 的開機會當機一次再自動重啟（IDF 6.1.1、晶片 v3.2），原因在 IDF 啟動流程，尚未查明。
 - 調整後的設定在停止播放 3 秒後儲存；持續播放時最久延後 30 秒。
 
-HRTF 資料來源：MIT Media Lab KEMAR（Bill Gardner、Keith Martin，1994），<https://sound.media.mit.edu/resources/KEMAR.html>
+HRTF 資料來源：
+
+- MIT Media Lab KEMAR（Bill Gardner、Keith Martin，1994），<https://sound.media.mit.edu/resources/KEMAR.html>
+- SADIE II 資料庫的 D1（Neumann KU100），Copyright 2018, University of York，<https://www.york.ac.uk/sadie-project/database.html>。論文：Armstrong 等人，*A Perceptual Evaluation of Individual and Non-Individual HRTFs: A Case Study of the SADIE II Database*，2018，<https://doi.org/10.3390/app8112029>
 
 畫面字型：[Montserrat](https://github.com/JulietaUla/Montserrat) 與[思源黑體](https://github.com/adobe-fonts/source-han-sans)（SIL OFL 1.1，授權全文在 `licenses/`）
 
@@ -468,6 +479,7 @@ HRTF 資料來源：MIT Media Lab KEMAR（Bill Gardner、Keith Martin，1994）�
 本專案的程式採 MIT 授權（見根目錄 `LICENSE`），以下除外：
 
 - `components/ap2_core`、`apple_clock`、`helpers` 與 `main/airplay/airplay_identity.*`：Copyright 2026 Kristian Dimitrov，Apache License 2.0，取自 [esp32-airplay2-surround](https://github.com/Kristian8606/esp32-airplay2-surround) v4.5.166 與 [airplay-esp32](https://github.com/Kristian8606/airplay-esp32) v4.5.13；授權全文與 NOTICE 在各元件目錄。
+- `main/brir_data.bin` 中 KU100 的部分：由 SADIE II 資料庫的量測資料轉換、修改而成，Copyright 2018, University of York，Apache License 2.0，授權全文在 `licenses/SADIE-II-Apache-2.0.txt`。
 - `components/ap2_core/src/fairplay/fairplay_tables.c` **沒有附在本專案**：內容源自 Apple FairPlay，不屬於本專案，也不在 Apache 授權範圍內，使用者需自行處理（見「AirPlay 需要自行準備的檔案」與 `components/ap2_core/NOTICE`）。
 - `esp_audio_codec`（AAC、ALAC 解碼）由元件管理員下載，授權僅限用於樂鑫晶片。
 

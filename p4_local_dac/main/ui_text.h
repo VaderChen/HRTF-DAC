@@ -22,7 +22,7 @@ typedef enum {
     T_MAIN, T_TUNE, T_LANGUAGE, T_COLOR, T_ROTATION, T_ROT_STD, T_BRIGHTNESS, T_OUT_RATE, T_AUTO, T_RATE_X2, T_RATE_X4, T_BOOST, T_ORIGINAL,
     T_SYNC, T_SYNC_0, T_SYNC_LAST = T_SYNC_0 + UI_SYNCS - 1,
     T_THEME_0, T_THEME_LAST = T_THEME_0 + 5,            // 明亮、自然、深邃、舒適、霓虹、極客，順序同 ui_screen.c 的 s_themes
-    T_PROFILE_0, T_PROFILE_LAST = T_PROFILE_0 + 7,      // 順序同 hrtf_profile_t
+    T_PROFILE_0, T_PROFILE_LAST = T_PROFILE_0 + 5,      // 順序同 hrtf_profile_t
     T_ROOM, T_ROOM_0, T_ROOM_LAST = T_ROOM_0 + 3,       // 順序同 hrtf_room_t
     T_AMBIENCE, T_HEAD, T_HEIGHT, T_WIDTH, T_CENTER, T_SURROUND, T_LFE, T_BASS, T_TREBLE, T_RESET,
     T_SWITCHING, T_NO_USB, T_NO_WIFI, T_NEED_HS, T_MUTED_PC,

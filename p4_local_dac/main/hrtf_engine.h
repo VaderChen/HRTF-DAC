@@ -16,17 +16,14 @@
 #define HRTF_LFE_DEFAULT_DB 6.0f
 
 typedef enum {
-    HRTF_PROFILE_NATURAL = 0,   // 預設：標準耳廓，保留一半頻譜特徵、降低染色
+    HRTF_PROFILE_ORIGINAL = 0,  // 完全保留實測頻譜，前後定位線索最強
+    HRTF_PROFILE_NATURAL,       // 預設：標準耳廓，保留一半頻譜特徵、降低染色
     HRTF_PROFILE_MUSIC,         // 音色最平坦，適合音樂
-    HRTF_PROFILE_MEASURED,      // 完全保留實測頻譜，前後定位線索最強
     HRTF_PROFILE_LARGE_EAR,     // KEMAR 大耳廓
-    // S3 版的 224-tap 算法 (直達音濾波與 S3 韌體相同，房間與其餘處理用 P4 版)
-    HRTF_PROFILE_S3_HD_STD,     // KEMAR Ultra-HD Std
-    HRTF_PROFILE_S3_HD_LARGE,   // KEMAR Ultra-HD Large
-    HRTF_PROFILE_S3_SPHERICAL,  // Spherical Hi-Fi Ultra
     // 耳罩式耳機專用：前方不加 KEMAR 耳廓細節，由聆聽者自己的耳廓提供，其他方向只加上與正前方的差別；
     // 前方喇叭 ±22 度並降低高度，另有自己的房間，並修正左右喇叭合成的中間聲音
     HRTF_PROFILE_OVER_EAR,
+    HRTF_PROFILE_KU100,         // Neumann KU100 假人頭 (SADIE II)，處理方式同 Natural；由 tools/add_ku100_profile.py 加入
     HRTF_PROFILE_COUNT
 } hrtf_profile_t;
 

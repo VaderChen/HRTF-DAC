@@ -38,7 +38,7 @@
 | USB 입력 | 5.1, 16-bit / 44.1 kHz | 5.1 / 7.1 / 7.1.4(실험적) 전환, 24-bit / 44.1, 48 kHz. 스테레오(HRTF 없음)는 24, 32-bit / 44.1~384 kHz |
 | DAC 출력 | 입력과 동일 | 입력과 동일하거나 44.1~384 kHz로 고정 |
 | AirPlay | 없음 | 스테레오 (온보드 Wi-Fi, 실제 하드웨어에서는 미확인. Apple 호환 파일 1개는 직접 준비해야 함, P4 README 참조) |
-| HRTF 필터 | 최대 224 taps, 5개 모델 | 1536 taps(초기 반사 포함), 8개 프로파일 |
+| HRTF 필터 | 최대 224 taps, 5개 모델 | 1536 taps(초기 반사 포함), 6개 프로파일 |
 | 화면 | 128×64 OLED (선택) | 4.3인치 터치스크린 (보드 내장) |
 | DAC | PCM5102A 또는 DAC 없이 PDM 직접 출력 | PCM5102A |
 | 빌드 도구 | PlatformIO 또는 ESP-IDF | ESP-IDF 6.1 이상 |
@@ -88,6 +88,7 @@
 │   └── rx_wifi_dac/                    # 수신기(RX): ESP32/S3 -> Jitter Buffer + ASRC -> PCM5102A
 └── tools/
     ├── generate_brir_p4.py             # ESP32-P4 버전 BRIR 데이터 생성기
+    ├── add_ku100_profile.py            # KU100 (SADIE II)을 ESP32-P4 BRIR 데이터에 추가
     ├── generate_halfband_p4.py         # ESP32-P4 버전 샘플레이트 변환 필터 생성기
     ├── generate_hrir_profiles.py       # MIT 512-tap 마스터 전구면 DF-EQ / 구체 회절 -> 5종 224-tap HRIR 생성기
     └── kemar_to_header.py              # 구버전 단일 모델 KEMAR WAV 변환 스크립트

@@ -35,8 +35,9 @@ static const char *TAG = "ctrl";
 #define NVS_KEY_RATE    "outrate"   // 輸出取樣率，編號見 rate_to_nvs()
 #define NVS_KEY_BOOST   "boost"     // 數位增益的編號
 #define NVS_KEY_SYNC    "usbsync"   // usb_sync_t
-#define SETTINGS_VER    7U          // 第 2 版沒有 height_db；第 3 版以前 7、8 號分別是舊的 Over-Ear 與 Over-Ear+，現在只有 7 號；第 4 版以前沒有 rooms；
-                                    // 第 5 版以前沒有立體聲模式，3 號是 AirPlay；第 6 版以前立體聲模式沒有自己的寬度與音調 (rooms 少一組)
+#define SETTINGS_VER    9U          // 第 2 版沒有 height_db；第 3 版以前 7、8 號分別是舊的 Over-Ear 與 Over-Ear+；第 4 版以前沒有 rooms；
+                                    // 第 5 版以前沒有立體聲模式，3 號是 AirPlay；第 6 版以前立體聲模式沒有自己的寬度與音調 (rooms 少一組)；
+                                    // 第 8 版以前的 Profile 順序不同，也多了幾種 (見 control_load_settings)
 #define SAVE_DELAY_US   3000000     // 最後一次調整 3 秒後才寫入，避免拖動滑桿時反覆抹寫
 #define SAVE_FORCE_US   30000000    // 寫入 Flash 會暫停 CPU：播放中先等待，最長延後 30 秒
 
@@ -135,7 +136,7 @@ void control_load_settings(void)
         size_t len = sizeof(s);
         memset(&s, 0, sizeof(s));           // 舊版較短，缺少的欄位為 0
         if (nvs_get_blob(h, NVS_KEY, &s, &len) == ESP_OK &&
-            ((len == sizeof(s) && s.version == SETTINGS_VER) || (len == offsetof(settings_t, rooms) + HRTF_ROOM_COUNT * sizeof(room_tuning_t) && (s.version == 6U || s.version == 5U)) || (len == offsetof(settings_t, rooms) && (s.version == 4U || s.version == 3U)) ||
+            ((len == sizeof(s) && s.version >= 7U && s.version <= SETTINGS_VER) || (len == offsetof(settings_t, rooms) + HRTF_ROOM_COUNT * sizeof(room_tuning_t) && (s.version == 6U || s.version == 5U)) || (len == offsetof(settings_t, rooms) && (s.version == 4U || s.version == 3U)) ||
              (len == offsetof(settings_t, p.height_db) && s.version == 2U))) {
             p = s.p;
             if (s.version >= 5U) {
@@ -144,8 +145,13 @@ void control_load_settings(void)
                 }
                 room_tuning_import(s.rooms);
             }
-            if (s.version < 4U && p.profile == 8U) {
-                p.profile = HRTF_PROFILE_OVER_EAR;
+            if (s.version < 9U) {               // 舊的編號；移除的 HD Std、Spherical 改用 Natural，HD Large 改用同一副耳廓的 Large Ear
+                static const uint8_t v7[] = { HRTF_PROFILE_NATURAL, HRTF_PROFILE_MUSIC, HRTF_PROFILE_ORIGINAL, HRTF_PROFILE_LARGE_EAR, HRTF_PROFILE_NATURAL,
+                                              HRTF_PROFILE_LARGE_EAR, HRTF_PROFILE_NATURAL, HRTF_PROFILE_OVER_EAR, HRTF_PROFILE_OVER_EAR };
+                static const uint8_t v8[] = { HRTF_PROFILE_NATURAL, HRTF_PROFILE_MUSIC, HRTF_PROFILE_ORIGINAL, HRTF_PROFILE_LARGE_EAR, HRTF_PROFILE_NATURAL,
+                                              HRTF_PROFILE_NATURAL, HRTF_PROFILE_OVER_EAR, HRTF_PROFILE_KU100 };
+                const uint8_t *const map = s.version == 8U ? v8 : v7;
+                p.profile = p.profile < (s.version == 8U ? sizeof(v8) : sizeof(v7)) ? map[p.profile] : HRTF_PROFILE_NATURAL;
             }
             if (s.version < 6U && p.layout == 3U) {
                 p.layout = HRTF_LAYOUT_AIRPLAY;
