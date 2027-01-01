@@ -24,7 +24,7 @@ static const char *TAG = "audio";
 static ring_t           *s_ring;
 static i2s_chan_handle_t s_tx;
 static _Atomic bool      s_playing, s_test_req, s_exact, s_host_clock;
-static _Atomic uint32_t  s_rate, s_out_rate, s_want_out, s_underruns, s_max_parts = HRTF_IR_PARTS;
+static _Atomic uint32_t  s_rate, s_out_rate, s_out_setting, s_underruns, s_max_parts = HRTF_IR_PARTS;
 static _Atomic float     s_load_avg, s_load_peak, s_ppm, s_level, s_gap_ms, s_buffer_ms;
 static _Atomic uint32_t  s_dma_late;
 static _Atomic bool      s_feeding;     // I2S 剛啟動、還沒有資料時不算斷音
@@ -193,8 +193,7 @@ typedef struct {
 // 直通 (BYPASS) 不做任何處理，因此也不轉換取樣率
 static uint32_t output_for(uint32_t fs, bool bypass)
 {
-    const uint32_t want = atomic_load(&s_want_out);
-    return (want && !bypass) ? want : fs;
+    return bypass ? fs : rc_output_rate(atomic_load(&s_out_setting), fs);
 }
 
 static void configure(plan_t *p, bool stereo, uint32_t fs, uint32_t out, bool usb, bool host_clock)
@@ -446,7 +445,7 @@ void audio_task_start(ring_t *ring)
 }
 
 void audio_task_selftest(void) { atomic_store(&s_test_req, true); }
-void audio_task_set_output_rate(uint32_t hz) { atomic_store(&s_want_out, rc_rate_valid(hz) ? hz : 0U); }
+void audio_task_set_output_rate(uint8_t setting) { atomic_store(&s_out_setting, setting); }
 
 void audio_task_get_status(audio_status_t *s, bool reset_peak)
 {

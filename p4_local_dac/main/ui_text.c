@@ -36,6 +36,8 @@ static const char *const s_text[T_COUNT][LANG_COUNT] = {
     [T_SYNC_0 + 1] = { "Every 4 ms", "每 4 毫秒", "每 4 毫秒", "4 ms ごと", "4 ms마다", "Alle 4 ms", "Toutes les 4 ms", "Cada 4 ms" },
     [T_SYNC_0 + 2] = { "Off", "取消", "取消", "オフ", "끄기", "Aus", "Désactivée", "Desactivada" },
     [T_AUTO]       = { "Auto", "自動", "自动", "自動", "자동", "Auto", "Auto", "Auto" },
+    [T_RATE_X2]    = { "2x", "2 倍", "2 倍", "2 倍", "2배", "2-fach", "2x", "2x" },
+    [T_RATE_X4]    = { "4x", "4 倍", "4 倍", "4 倍", "4배", "4-fach", "4x", "4x" },
 
     [T_THEME_0]     = { "Bright", "明亮", "明亮", "ブライト", "밝음", "Hell", "Lumineux", "Luminoso" },
     [T_THEME_0 + 1] = { "Natural", "自然", "自然", "ナチュラル", "자연", "Natur", "Nature", "Natural" },

@@ -89,13 +89,13 @@ static const page_layout_t s_layouts[2] = {
         .volume = { 480, 204, 304, 54 }, .media = { 480, 294, 304, 50 }, .foot = { 480, 358, 304, 44 },
         .room = { 16, 22, 520, 54 }, .reset = { 552, 22, 232, 54 }, .tune = { 16, 92, 768, 308 },
         .tune_cols = 2, .tune_row = 58, .tune_top = 14,
-        .pref = { 16, 0, 245, 84 }, .pref_dx = 261, .pref_dy = 0, .bright = { 16, 100, 768, 84 }, .rate = { 16, 200, 424, 84 }, .boost = { 16, 300, 768, 84 },
-        .sync = { 456, 200, 328, 84 },
+        .pref = { 16, 0, 245, 84 }, .pref_dx = 261, .pref_dy = 0, .bright = { 16, 100, 768, 84 }, .boost = { 16, 200, 768, 84 },
+        .rate = { 16, 300, 424, 84 }, .sync = { 456, 300, 328, 84 },        // 取樣率的選單最高，上方要留足夠的空間
     },
 };
 static const page_layout_t *s_pl = &s_layouts[0];
 enum { MODE_BYPASS = HRTF_LAYOUT_714 + 1, MODE_STEREO, MODE_AIRPLAY, MODES };     // 模式：前三項為多聲道格式，順序同 hrtf_layout_t
-#define RATES       (RC_RATES + 1U)     // 自動，以及各種取樣率
+#define RATES       RC_OUT_SETTINGS     // 自動、來源的 2 倍與 4 倍，以及各種取樣率
 #define METERS      (AUDIO_IN_CHANNELS + AUDIO_OUT_CHANNELS)
 
 // ---- Tune 頁的滑桿：內部以整數步進，scale 換算為實際值 ----
@@ -436,8 +436,8 @@ static const char *layout_name(uint32_t l)   { return l == HRTF_LAYOUT_STEREO ? 
 static const char *mode_name(uint32_t i)     { return i == MODE_BYPASS ? TR(T_BYPASS) : layout_name(i == MODE_STEREO ? HRTF_LAYOUT_STEREO : i == MODE_AIRPLAY ? HRTF_LAYOUT_AIRPLAY : i); }
 static const char *rate_name(uint32_t i)
 {
-    static const char *const khz[RATES] = { NULL, "44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz", "352.8 kHz", "384 kHz" };
-    return i ? khz[i] : TR(T_AUTO);
+    static const char *const khz[RC_RATES] = { "44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz", "352.8 kHz", "384 kHz" };
+    return i >= RC_OUT_FIXED ? khz[i - RC_OUT_FIXED] : TR(i == 0U ? T_AUTO : i == 1U ? T_RATE_X2 : T_RATE_X4);
 }
 static const char *boost_name(uint32_t i)    { return i == 0 ? TR(T_ORIGINAL) : i == 1 ? "+3 dB" : "+6 dB"; }
 static const char *sync_name(uint32_t i)     { return TR(T_SYNC_0 + i); }

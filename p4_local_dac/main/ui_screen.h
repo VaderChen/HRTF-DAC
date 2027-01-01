@@ -29,7 +29,7 @@ typedef struct {
     uint8_t vis;            // ui_vis_mode_t：首頁的視覺化
     uint8_t rot;            // 畫面方向，見 ui_rotate.h
     uint8_t bright;         // 背光百分比，UI_BRIGHT_MIN ~ 100
-    uint8_t out_rate;       // 輸出取樣率：0 = 自動 (與來源相同)，其餘為 rc_rates[out_rate - 1]
+    uint8_t out_rate;       // 輸出取樣率的設定編號，見 rc_output_rate()
     uint8_t boost;          // 數位增益：0 = 原始，1 = +3 dB，2 = +6 dB
     uint8_t sync;           // USB 時脈配合：0 = 每 1 ms，1 = 每 4 ms，2 = 取消
 } ui_prefs_t;

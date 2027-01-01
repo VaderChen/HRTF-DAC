@@ -348,17 +348,25 @@ int main(int argc, char **argv)
         // 直通時停用，按鈕仍顯示設定值；離開直通後恢復
         lv_obj_t *const rate = lv_obj_get_parent(find_text(lv_screen_active(), title));
         ui_model_t fixed = m;
-        fixed.rate_setting = 8; run(2, &fixed);
+        fixed.rate_setting = 10; run(2, &fixed);
         hrtf_engine_get_params(&p); CHECK(p.bypass && lv_obj_has_state(rate, LV_STATE_DISABLED) && shows("384 kHz"));
         tap_text(title, &fixed); CHECK(!bubble_open()); swipe_text(title, -60, &fixed); run(20, &fixed); CHECK(s_calls == calls && shows("384 kHz"));
         shot(dir, "settings_bypass", &fixed);
         p.bypass = false; hrtf_engine_set_params(&p); run(2, &m); CHECK(!lv_obj_has_state(rate, LV_STATE_DISABLED));
         tap_text(title, &m); CHECK(bubble_open());
-        tap_text("384 kHz", &m); CHECK(s_calls == calls + 1 && s_got.out_rate == 8 && s_got.lang == prefs.lang && !bubble_open());
+        tap_text("384 kHz", &m); CHECK(s_calls == calls + 1 && s_got.out_rate == 10 && s_got.lang == prefs.lang && !bubble_open());
         ui_model_t r = m;
-        r.rate_setting = 8; run(2, &r); CHECK(shows("384 kHz"));
-        r.rate_setting = 1; run(2, &r); CHECK(shows("44.1 kHz") && s_calls == calls + 1);
+        r.rate_setting = 10; run(2, &r); CHECK(shows("384 kHz"));
+        r.rate_setting = 3; run(2, &r); CHECK(shows("44.1 kHz") && s_calls == calls + 1);
         r.rate_setting = 0; run(2, &r); CHECK(shows(ui_text(prefs.lang, T_AUTO)) && !shows("44.1 kHz"));
+        // 來源的 2 倍與 4 倍排在自動之後
+        for (uint32_t i = 0; i < 2; i++) {
+            tap_text(title, &r); CHECK(bubble_open());
+            tap_text(ui_text(prefs.lang, T_RATE_X2 + i), &r); CHECK(s_got.out_rate == 1 + i && !bubble_open());
+            r.rate_setting = (uint8_t)(1 + i); run(2, &r); CHECK(shows(ui_text(prefs.lang, T_RATE_X2 + i)) && !shows(ui_text(prefs.lang, T_AUTO)));
+        }
+        shot(dir, "settings_rate", &r);
+        r.rate_setting = 0; run(2, &r); CHECK(shows(ui_text(prefs.lang, T_AUTO)));
     }
     // 數位增益：三個選項、預設原始；標題後的備註不可碰到右側的圓點；直通時停用
     {
@@ -386,7 +394,7 @@ int main(int argc, char **argv)
     {
         const char *const title = ui_text(prefs.lang, T_SYNC);
         static const uint32_t both[2] = { T_SYNC, T_OUT_RATE };
-        static const int32_t dots[2] = { UI_SYNCS, 9 };
+        static const int32_t dots[2] = { UI_SYNCS, 11 };
         for (int i = 0; i < 2; i++) {
             lv_obj_t *const tl = find_text(lv_screen_active(), ui_text(prefs.lang, both[i])), *const b = lv_obj_get_parent(tl);
             lv_point_t sz;
@@ -411,6 +419,8 @@ int main(int argc, char **argv)
     const uint32_t titles[6] = { T_LANGUAGE, T_COLOR, T_ROTATION, T_OUT_RATE, T_BOOST, T_SYNC };
     for (int i = 0; i < 6; i++) {
         tap_text(ui_text(prefs.lang, titles[i]), &m); shot(dir, prefs_shot[i], &m); CHECK(bubble_open());
+        lv_area_t a;                    // 整個泡泡都在畫面內：標題在最上方，距離泡泡的上緣 12 px
+        lv_obj_get_coords(find_text(lv_layer_top(), ui_text(prefs.lang, titles[i])), &a); CHECK(a.y1 >= 12 + 8 && a.x1 >= 0);
         touch(2, 2, 2, &m); CHECK(!bubble_open());
     }
     ui_screen_show_page(0);

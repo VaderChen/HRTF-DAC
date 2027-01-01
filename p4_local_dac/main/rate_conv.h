@@ -17,6 +17,11 @@
 extern const uint32_t rc_rates[RC_RATES];       // 由低到高，單位 Hz
 bool     rc_rate_valid(uint32_t fs);
 uint32_t rc_level(uint32_t fs);                 // 0 ~ 3：是 44.1 / 48 kHz 的 2^n 倍
+
+// 輸出取樣率的設定，依畫面上的順序：0 = 自動 (與來源相同)、1 = 來源的 2 倍、2 = 來源的 4 倍，接著是 rc_rates[]
+#define RC_OUT_FIXED        3U                  // rc_rates[0] 的編號
+#define RC_OUT_SETTINGS     (RC_OUT_FIXED + RC_RATES)
+uint32_t rc_output_rate(uint32_t setting, uint32_t fs);     // fs 為來源的取樣率。倍數超過上限時，用同系列的最高取樣率
 static inline uint32_t rc_chunk(uint32_t fs_in) { return RC_CHUNK << rc_level(fs_in); }
 
 void     rc_init(void);

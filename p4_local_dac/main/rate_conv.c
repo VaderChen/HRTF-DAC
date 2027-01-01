@@ -40,6 +40,15 @@ bool rc_rate_valid(uint32_t fs)
 
 uint32_t rc_level(uint32_t fs) { return fs > 192000U ? 3U : fs > 96000U ? 2U : fs > 48000U ? 1U : 0U; }
 
+uint32_t rc_output_rate(uint32_t setting, uint32_t fs)
+{
+    if (setting >= RC_OUT_FIXED) {
+        return setting < RC_OUT_SETTINGS ? rc_rates[setting - RC_OUT_FIXED] : fs;
+    }
+    const uint32_t room = 3U - rc_level(fs);
+    return fs << (setting < room ? setting : room);
+}
+
 static void mirror(float *dst, const float *half, uint32_t taps)
 {
     for (uint32_t i = 0; i < taps / 2U; i++) {

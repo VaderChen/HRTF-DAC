@@ -180,6 +180,16 @@ static void test_rate_conv(void)
     }
     CHECK(worst > 98, "8 x 8 種取樣率 (固定與追蹤時脈)：最差 SNR %.1f dB", worst);        // 含 20 kHz 以上的殘餘
     CHECK(flat < 0.01 && ratio < 5 && most <= RC_MAX_OUT, "10 kHz 以下增益誤差 %.4f dB，長度誤差 %.1f 幀，單次最多輸出 %u 幀", flat, ratio, (unsigned)most);
+    // 輸出取樣率的設定：自動、2 倍、4 倍 (不超過同系列的最高取樣率)、固定
+    static const uint32_t want[RC_RATES][3] = {
+        { 44100, 88200, 176400 }, { 48000, 96000, 192000 }, { 88200, 176400, 352800 }, { 96000, 192000, 384000 },
+        { 176400, 352800, 352800 }, { 192000, 384000, 384000 }, { 352800, 352800, 352800 }, { 384000, 384000, 384000 } };
+    int wrong = 0;
+    for (uint32_t a = 0; a < RC_RATES; a++) {
+        for (uint32_t s = 0; s < RC_OUT_SETTINGS; s++) wrong += rc_output_rate(s, rc_rates[a]) != (s < RC_OUT_FIXED ? want[a][s] : rc_rates[s - RC_OUT_FIXED]);
+        wrong += rc_output_rate(RC_OUT_SETTINGS, rc_rates[a]) != rc_rates[a];
+    }
+    CHECK(wrong == 0, "輸出取樣率的設定：%u 種來源 x %u 種設定", (unsigned)RC_RATES, (unsigned)RC_OUT_SETTINGS);
     // 超過輸出上限的頻率不可折回 20 kHz 以下
     double alias = 0;
     for (double f = 28500; f < 191000; f += 3300) { if (fabs(f - 48000 * round(f / 48000)) > 20000) continue; const int n = convert(384000, 48000, false, 0, f, &most); for (int i = 1000; i < n; i++) alias = fmax(alias, fabs(s_conv[i])); }

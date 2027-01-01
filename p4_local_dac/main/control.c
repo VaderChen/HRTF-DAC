@@ -32,7 +32,7 @@ static const char *TAG = "ctrl";
 #define NVS_KEY         "params"
 #define NVS_KEY_UI      "ui"        // 由低位元組起：語言、配色、首頁視覺化、畫面方向
 #define NVS_KEY_BRIGHT  "bright"    // 背光百分比
-#define NVS_KEY_RATE    "outrate"   // 輸出取樣率的編號
+#define NVS_KEY_RATE    "outrate"   // 輸出取樣率，編號見 rate_to_nvs()
 #define NVS_KEY_BOOST   "boost"     // 數位增益的編號
 #define NVS_KEY_SYNC    "usbsync"   // usb_sync_t
 #define SETTINGS_VER    7U          // 第 2 版沒有 height_db；第 3 版以前 7、8 號分別是舊的 Over-Ear 與 Over-Ear+，現在只有 7 號；第 4 版以前沒有 rooms；
@@ -85,9 +85,20 @@ uint8_t control_get_output_rate(void) { return atomic_load(&s_out_rate); }
 
 void control_set_output_rate(uint8_t i)
 {
-    i = i <= RC_RATES ? i : 0U;
+    i = i < RC_OUT_SETTINGS ? i : 0U;
     atomic_store(&s_out_rate, i);
-    audio_task_set_output_rate(i ? rc_rates[i - 1U] : 0U);
+    audio_task_set_output_rate(i);
+}
+
+// 存檔的編號沿用舊版：0 = 自動，1 ~ 8 = rc_rates[]；後來加入的 2 倍、4 倍接在最後 (9、10)
+static uint8_t rate_to_nvs(uint8_t i)
+{
+    return (uint8_t)(i == 0U ? 0U : i < RC_OUT_FIXED ? RC_RATES + i : i - RC_OUT_FIXED + 1U);
+}
+
+static uint8_t rate_from_nvs(uint8_t v)
+{
+    return (uint8_t)(v == 0U || v >= RC_OUT_SETTINGS ? 0U : v <= RC_RATES ? v + RC_OUT_FIXED - 1U : v - RC_RATES);
 }
 
 uint8_t control_get_boost(void) { return atomic_load(&s_boost); }
@@ -161,7 +172,7 @@ void control_load_settings(void)
         }
         uint8_t rate;
         if (nvs_get_u8(h, NVS_KEY_RATE, &rate) == ESP_OK) {
-            control_set_output_rate(rate);
+            control_set_output_rate(rate_from_nvs(rate));
             s_out_rate_saved = control_get_output_rate();
         }
         uint8_t boost;
@@ -203,7 +214,7 @@ static void save_ui(uint32_t v, uint8_t bright, uint8_t rate, uint8_t boost, uin
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
         if (nvs_set_u32(h, NVS_KEY_UI, v) == ESP_OK && nvs_set_u8(h, NVS_KEY_BRIGHT, bright) == ESP_OK &&
-            nvs_set_u8(h, NVS_KEY_RATE, rate) == ESP_OK && nvs_set_u8(h, NVS_KEY_BOOST, boost) == ESP_OK &&
+            nvs_set_u8(h, NVS_KEY_RATE, rate_to_nvs(rate)) == ESP_OK && nvs_set_u8(h, NVS_KEY_BOOST, boost) == ESP_OK &&
             nvs_set_u8(h, NVS_KEY_SYNC, sync) == ESP_OK && nvs_commit(h) == ESP_OK) {
             ESP_LOGI(TAG, "display and output settings saved");
         }
@@ -302,10 +313,12 @@ static void print_status(void)
     out(" (0: %u) | late=%u empty=%u frames=%u | phase 0..7 =", (unsigned)t.gap[0], (unsigned)t.late, (unsigned)t.empty, (unsigned)t.frames);
     for (uint32_t i = 0; i < 8U; i++) out(" %u", (unsigned)t.phase[i]);
     out("\r\n");
+    static const char *const multiple[RC_OUT_FIXED] = { "auto", "2x source", "4x source" };
+    const uint8_t rate = control_get_output_rate();
     out("  DSP: load=%.1f%% peak=%.1f%% max_taps=%u | drift=%+.0f ppm level=%.0f underrun=%u overrun=%u\r\n"
-        "  I2S: %u -> %u Hz (setting: %s), digital gain +%u dB%s, %s%s, late buffers=%u, longest gap=%.1f ms (limit %.1f)\r\n",
+        "  I2S: %u -> %u Hz (setting: %s%s), digital gain +%u dB%s, %s%s, late buffers=%u, longest gap=%.1f ms (limit %.1f)\r\n",
         a.load_avg, a.load_peak, (unsigned)a.max_taps, a.drift_ppm, a.level, (unsigned)a.underruns, (unsigned)a.overruns,
-        (unsigned)a.rate, (unsigned)a.out_rate, !control_get_output_rate() ? "auto" : p.bypass ? "fixed, not used in bypass" : "fixed",
+        (unsigned)a.rate, (unsigned)a.out_rate, rate < RC_OUT_FIXED ? multiple[rate] : "fixed", rate && p.bypass ? ", not used in bypass" : "",
         control_get_boost() * 3U, control_get_boost() && p.bypass ? " (not used in bypass)" : "",
         a.host_clock ? "source follows our clock" : "resampling to our clock", a.exact ? ", bit-exact" : "", (unsigned)a.dma_late, a.gap_max_ms, a.buffer_ms);
     char air[320];
@@ -372,10 +385,11 @@ static void handle_key(char c)
             else                                        { p.bypass = true; }
             break;
         case 'f': {
-            const uint8_t next = (uint8_t)((control_get_output_rate() + 1U) % (RC_RATES + 1U));
+            const uint8_t next = (uint8_t)((control_get_output_rate() + 1U) % RC_OUT_SETTINGS);
             control_set_output_rate(next);
-            if (next) out("output sample rate: %u Hz\r\n", (unsigned)rc_rates[next - 1U]);
-            else      out("output sample rate: same as the source\r\n");
+            if (next >= RC_OUT_FIXED) out("output sample rate: %u Hz\r\n", (unsigned)rc_rates[next - RC_OUT_FIXED]);
+            else if (next)            out("output sample rate: %ux the source\r\n", 1U << next);
+            else                      out("output sample rate: same as the source\r\n");
             return;
         }
         case 'g': {
