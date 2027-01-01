@@ -68,7 +68,7 @@ typedef struct {
     int16_t tune_cols, tune_row, tune_top;          // 滑桿的欄數、列距與第一列的位置
     box_t   pref;               // 設定：第一個按鈕
     int16_t pref_dx, pref_dy;   // 下一個按鈕的位移
-    box_t   bright, rate, boost;        // 設定：亮度、輸出取樣率、數位增益
+    box_t   bright, rate, boost, sync;  // 設定：亮度、輸出取樣率、數位增益、USB 時脈配合
 } page_layout_t;
 
 static const page_layout_t s_layouts[2] = {
@@ -79,7 +79,8 @@ static const page_layout_t s_layouts[2] = {
         .volume = { 16, 462, 448, 54 }, .media = { 16, 556, 448, 56 }, .foot = { 16, 628, 448, 44 },
         .room = { 16, 22, 448, 54 }, .tune = { 16, 86, 448, 530 }, .reset = { 16, 626, 448, 46 },
         .tune_cols = 1, .tune_row = 57, .tune_top = 14,
-        .pref = { 16, 0, 448, 84 }, .pref_dx = 0, .pref_dy = 100, .bright = { 16, 300, 448, 84 }, .rate = { 16, 400, 448, 84 }, .boost = { 16, 500, 448, 84 },
+        .pref = { 16, 0, 448, 84 }, .pref_dx = 0, .pref_dy = 98, .bright = { 16, 294, 448, 84 }, .rate = { 16, 392, 448, 84 }, .boost = { 16, 490, 448, 84 },
+        .sync = { 16, 588, 448, 84 },
     },
     {   // 橫式 800x480：導覽列移到標題列，左右兩欄
         .w = 800, .h = 480, .title_y = 17,
@@ -88,7 +89,8 @@ static const page_layout_t s_layouts[2] = {
         .volume = { 480, 204, 304, 54 }, .media = { 480, 294, 304, 50 }, .foot = { 480, 358, 304, 44 },
         .room = { 16, 22, 520, 54 }, .reset = { 552, 22, 232, 54 }, .tune = { 16, 92, 768, 308 },
         .tune_cols = 2, .tune_row = 58, .tune_top = 14,
-        .pref = { 16, 0, 245, 84 }, .pref_dx = 261, .pref_dy = 0, .bright = { 16, 100, 768, 84 }, .rate = { 16, 200, 768, 84 }, .boost = { 16, 300, 768, 84 },
+        .pref = { 16, 0, 245, 84 }, .pref_dx = 261, .pref_dy = 0, .bright = { 16, 100, 768, 84 }, .rate = { 16, 200, 424, 84 }, .boost = { 16, 300, 768, 84 },
+        .sync = { 456, 200, 328, 84 },
     },
 };
 static const page_layout_t *s_pl = &s_layouts[0];
@@ -120,7 +122,7 @@ static const tune_t s_tune[] = {
 #define TUNES (sizeof(s_tune) / sizeof(s_tune[0]))
 
 enum { PAGE_MAIN = 0, PAGE_TUNE, PAGE_SETTINGS, PAGES };
-static lv_obj_t *s_scr, *s_page[PAGES], *s_nav, *s_status, *s_led, *s_mode, *s_profile, *s_room, *s_vol, *s_vol_lbl, *s_foot, *s_bright_lbl, *s_rate, *s_boost, *s_media[MEDIA_KEYS], *s_media_icon;
+static lv_obj_t *s_scr, *s_page[PAGES], *s_nav, *s_status, *s_led, *s_mode, *s_profile, *s_room, *s_vol, *s_vol_lbl, *s_foot, *s_bright_lbl, *s_rate, *s_boost, *s_sync, *s_media[MEDIA_KEYS], *s_media_icon;
 static lv_obj_t *s_bar[METERS], *s_bar_lbl[METERS], *s_in_title, *s_top_title;
 static lv_obj_t *s_meters, *s_dot[VIS_COUNT];
 static lv_obj_t *s_tune_sl[TUNES], *s_tune_lbl[TUNES], *s_tune_tick[TUNES], *s_tune_name[TUNES], *s_room_title, *s_reset;
@@ -438,12 +440,21 @@ static const char *rate_name(uint32_t i)
     return i ? khz[i] : TR(T_AUTO);
 }
 static const char *boost_name(uint32_t i)    { return i == 0 ? TR(T_ORIGINAL) : i == 1 ? "+3 dB" : "+6 dB"; }
+static const char *sync_name(uint32_t i)     { return TR(T_SYNC_0 + i); }
 static const char *profile_name(uint32_t i)  { return TR(T_PROFILE_0 + i); }
 static const char *language_name(uint32_t i) { return ui_text(i, T_LANG_NAME); }        // 以各自的文字顯示
 static const char *theme_name(uint32_t i)    { return TR(T_THEME_0 + i); }
 static void pick_boost(uint32_t i)
 {
     s_prefs.boost = (uint8_t)i;
+    if (s_prefs_changed) {
+        s_prefs_changed(&s_prefs);
+    }
+}
+
+static void pick_sync(uint32_t i)
+{
+    s_prefs.sync = (uint8_t)i;
     if (s_prefs_changed) {
         s_prefs_changed(&s_prefs);
     }
@@ -579,6 +590,16 @@ static void boost_icon(lv_layer_t *layer, const lv_area_t *a, uint32_t i, lv_col
     }
 }
 
+static void sync_icon(lv_layer_t *layer, const lv_area_t *a, uint32_t i, lv_color_t color)          // 上下兩端的時脈：配合得越頻繁，連線越多；取消時沒有連線
+{
+    const int32_t size = lv_area_get_width(a), bar = size / 5, w = size / 10, links = i == 0 ? 4 : i == 1 ? 2 : 0;
+    draw_box(layer, a->x1, a->y1, size, bar, bar / 2, color, 0);
+    draw_box(layer, a->x1, a->y1 + size - bar, size, bar, bar / 2, color, 0);
+    for (int32_t k = 0; k < links; k++) {
+        draw_box(layer, a->x1 + size * (2 * k + 1) / (2 * links) - w / 2, a->y1 + bar + 2, w, size - 2 * bar - 4, 1, color, 0);
+    }
+}
+
 static const ui_picker_t s_pick_mode     = { mode_name, mode_icon, pick_mode, MODES, 3, PICK_ICON_TOP };
 static const ui_picker_t s_pick_profile  = { profile_name, profile_icon, pick_profile, HRTF_PROFILE_COUNT, 2, PICK_TEXT };
 static const ui_picker_t s_pick_language = { language_name, language_icon, pick_language, LANG_COUNT, 2, PICK_TEXT };
@@ -586,6 +607,7 @@ static const ui_picker_t s_pick_theme    = { theme_name, theme_icon, pick_theme,
 static const ui_picker_t s_pick_rotation = { rotation_name, rotation_icon, pick_rotation, UI_ROTATIONS, 2, PICK_ICON_LEFT };
 static const ui_picker_t s_pick_rate     = { rate_name, rate_icon, pick_rate, RATES, 3, PICK_CENTER };
 static const ui_picker_t s_pick_boost    = { boost_name, boost_icon, pick_boost, UI_BOOSTS, 3, PICK_CENTER };
+static const ui_picker_t s_pick_sync     = { sync_name, sync_icon, pick_sync, UI_SYNCS, 1, PICK_CENTER };
 
 // ---- 首頁卡片的視覺化：左右滑動切換，點一下也會換到下一種 ----
 static void show_vis(uint32_t mode)
@@ -965,6 +987,7 @@ static void build_settings(lv_obj_t *pg)
     build_brightness(pg);
     s_rate = ui_picker_create(pg, &s_pl->rate, TR(T_OUT_RATE), &s_pick_rate, s_prefs.out_rate, PICK_ABOVE);
     s_boost = ui_picker_create(pg, &s_pl->boost, TR(T_BOOST), &s_pick_boost, s_prefs.boost, PICK_ABOVE);
+    s_sync = ui_picker_create(pg, &s_pl->sync, TR(T_SYNC), &s_pick_sync, s_prefs.sync, PICK_ABOVE);
 }
 
 static void build(void)
@@ -1023,6 +1046,7 @@ void ui_screen_create(lv_obj_t *scr, const ui_prefs_t *prefs)
     if (s_prefs.rot >= UI_ROTATIONS) s_prefs.rot = 0;
     if (s_prefs.out_rate >= RATES)   s_prefs.out_rate = 0;
     if (s_prefs.boost >= UI_BOOSTS)  s_prefs.boost = 0;
+    if (s_prefs.sync >= UI_SYNCS)    s_prefs.sync = 0;
     s_prefs.bright = (uint8_t)LV_CLAMP(UI_BRIGHT_MIN, s_prefs.bright, 100U);
     s_scr = scr;
     build();
@@ -1184,6 +1208,10 @@ void ui_screen_update(const ui_model_t *m)
     if (m->boost_setting != s_prefs.boost && m->boost_setting < UI_BOOSTS) {
         s_prefs.boost = m->boost_setting;
         ui_picker_select(s_boost, s_prefs.boost);
+    }
+    if (m->sync_setting != s_prefs.sync && m->sync_setting < UI_SYNCS) {
+        s_prefs.sync = m->sync_setting;
+        ui_picker_select(s_sync, s_prefs.sync);
     }
     sync_params();
     sync_volume(m->host_mute ? -60.0f : m->volume_db);

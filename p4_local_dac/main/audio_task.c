@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "audio_input.h"
+#include "usb_audio.h"
 #include "dsp_port.h"
 #include "hrtf_engine.h"
 #include "rate_conv.h"
@@ -246,6 +247,7 @@ static void audio_task(void *arg)
     drift_reset(&drift, 1.0f);
     bool playing = false, testing = false, follow = true, dry = false, exact = false;
     uint32_t test_pos = 0, over = 0, stray = 0, drops = 0, gain_q = 0;
+    uint8_t last_sync = USB_SYNC_COUNT;
     float avg = 0.0f, gain = 0.0f;
     int64_t t_write = 0;
 
@@ -257,14 +259,17 @@ static void audio_task(void *arg)
         if (!rc_rate_valid(fs) || (!stereo && rc_level(fs) > 0U)) {
             fs = AUDIO_RATE_DEFAULT;                    // 正在切換格式
         }
-        if (stereo != p.stereo || usb != p.usb || fs != p.fs) {
+        const uint8_t sync = audio_input_sync();
+        if (stereo != p.stereo || usb != p.usb || fs != p.fs || sync != last_sync) {
             follow = true;                              // 新的連線或取樣率：重新嘗試由電腦調整
+            last_sync = sync;
         }
+        const bool host_clock = follow && sync != USB_SYNC_NONE;
         hrtf_params_t set;
         hrtf_engine_get_params(&set);
         const uint32_t want_out = output_for(fs, set.bypass);
-        if (stereo != p.stereo || usb != p.usb || fs != p.fs || want_out != p.out || (usb && follow) != p.host_clock) {
-            configure(&p, stereo, fs, want_out, usb, usb && follow);
+        if (stereo != p.stereo || usb != p.usb || fs != p.fs || want_out != p.out || host_clock != p.host_clock) {
+            configure(&p, stereo, fs, want_out, usb, host_clock);
             playing = dry = false;
             stray = drops = 0;
             t_write = 0;

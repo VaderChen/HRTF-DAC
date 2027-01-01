@@ -7,6 +7,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "soc/usb_dwc_struct.h"
 #include "tusb.h"
 #include "audio_input.h"
 #include "hrtf_engine.h"
@@ -18,12 +19,14 @@ static const char *TAG = "usb";
 #define VOL_MAX_256 0
 #define VOL_RES_256 64              // 0.25 dB：滑桿每 1% 都有對應的值
 
+#define EP_AUDIO_OUT_INDEX 0        // 暫存器 out_eps[] 從端點 1 開始；音訊為端點 1 (usb_descriptors.c)
 #define RECONNECT_US 800000         // 斷線時間需夠長，電腦才會視為新裝置並重新讀取聲道數
 
-void usb_descriptors_set_layout(uint8_t layout);
+void usb_descriptors_set_layout(uint8_t layout, uint8_t sync);
 
 static ring_t *s_ring;
 static _Atomic uint8_t  s_layout;
+static _Atomic uint8_t  s_sync, s_want_sync;        // usb_sync_t
 static _Atomic bool     s_switching;
 static _Atomic uint32_t s_rate = AUDIO_RATE_DEFAULT;
 static _Atomic bool     s_streaming, s_enabled = true;
@@ -135,6 +138,46 @@ void usb_audio_set_volume(float db)
 }
 
 // =============================================================================
+// 收包時機診斷：分辨是主機沒有送，還是板子錯過
+// =============================================================================
+static usb_timing_t  s_timing;          // 只由 USB 中斷寫入
+static _Atomic bool  s_timing_reset = true;
+
+// 驅動收完一包才設定下一包，並指定只接收「設定當時的下一個微幀」的奇偶。
+// 設定拖到下一個微幀才完成時，奇偶會和前一次相同，中間那一包就收不到 (late)。
+// 設定及時，但該微幀結束時仍沒有封包，硬體會設定 incompip (empty)
+static inline __attribute__((always_inline)) void note_timing(uint32_t frames)
+{
+    static uint32_t last, odd;
+    static bool valid;
+    const uint32_t now = USB_DWC_HS.dsts_reg.soffn;
+    const uint32_t next_odd = USB_DWC_HS.out_eps[EP_AUDIO_OUT_INDEX].doepctl_reg.dpid;
+    const bool empty = USB_DWC_HS.gintsts_reg.incompip;
+    const usb_dwc_gintsts_reg_t clear = { .incompip = 1 };
+    USB_DWC_HS.gintsts_reg.val = clear.val;     // 寫 1 清除；驅動沒有使用這個旗標
+    if (atomic_exchange_explicit(&s_timing_reset, false, memory_order_relaxed)) {
+        for (uint32_t i = 0; i <= USB_GAP_MAX; i++) s_timing.gap[i] = 0;
+        for (uint32_t i = 0; i < 8U; i++) s_timing.phase[i] = 0;
+        s_timing.late = s_timing.empty = s_timing.frames = 0;
+        valid = false;
+    }
+    const uint32_t at = (now - ((now ^ odd) & 1U)) & 0x3FFFU;       // 這一包所在的微幀：奇偶必與前一次的設定相同
+    if (valid) {
+        const uint32_t gap = (at - last) & 0x3FFFU;
+        s_timing.gap[gap < USB_GAP_MAX ? gap : USB_GAP_MAX]++;
+        s_timing.phase[at & 7U]++;
+        s_timing.late += next_odd == odd;
+        s_timing.empty += empty;
+        s_timing.frames += frames;
+    }
+    last = at;
+    odd = next_odd;
+    valid = true;
+}
+
+void usb_audio_get_timing(usb_timing_t *t) { *t = s_timing; }
+
+// =============================================================================
 // UAC2 控制請求
 // =============================================================================
 // rc_rates[] 由低到高：多聲道只提供前兩種 (44.1、48 kHz)，立體聲全部提供
@@ -218,6 +261,7 @@ bool tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p
 bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p)
 {
     (void)rhport;
+    atomic_store(&s_timing_reset, true);
     atomic_store(&s_streaming, tu_u16_low(p->wValue) != 0);
     return true;
 }
@@ -251,6 +295,7 @@ bool IRAM_ATTR tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes, uint8_t f
     const uint8_t layout = atomic_load_explicit(&s_layout, memory_order_relaxed);
     const uint32_t ch = channels[layout], frame_bytes = ch * UAC_BYTES_PER_SAMPLE;
 
+    note_timing(n_bytes / frame_bytes);
     atomic_fetch_add_explicit(&s_packets, 1U, memory_order_relaxed);
     if (!atomic_load_explicit(&s_enabled, memory_order_relaxed)) {
         tud_audio_clear_ep_out_ff();
@@ -336,13 +381,15 @@ void usb_audio_poll_layout(uint8_t want)
             if (!rate_allowed(want, atomic_load(&s_rate))) {
                 atomic_store(&s_rate, AUDIO_RATE_DEFAULT);      // 由電腦重新選擇
             }
+            const uint8_t sync = atomic_load(&s_want_sync);
             atomic_store(&s_layout, want);
-            usb_descriptors_set_layout(want);
+            atomic_store(&s_sync, sync);
+            usb_descriptors_set_layout(want, sync);
             tud_connect();
             atomic_store(&s_switching, false);
-            ESP_LOGI(TAG, "reconnected as %s", hrtf_layout_name(want));
+            ESP_LOGI(TAG, "reconnected as %s, %s", hrtf_layout_name(want), usb_audio_sync_name(sync));
         }
-    } else if (want != atomic_load(&s_layout)) {
+    } else if (want != atomic_load(&s_layout) || atomic_load(&s_want_sync) != atomic_load(&s_sync)) {
         tud_disconnect();
         atomic_store(&s_streaming, false);
         atomic_store(&s_switching, true);
@@ -362,13 +409,23 @@ void usb_audio_set_feedback(uint32_t fs, float corr)
 }
 
 uint8_t usb_audio_layout(void) { return atomic_load(&s_layout); }
+uint8_t usb_audio_sync(void)   { return atomic_load(&s_sync); }
+uint8_t usb_audio_get_sync_setting(void) { return atomic_load(&s_want_sync); }
+void    usb_audio_set_sync_setting(uint8_t sync) { atomic_store(&s_want_sync, sync < USB_SYNC_COUNT ? sync : (uint8_t)USB_SYNC_FB_1MS); }
+
+const char *usb_audio_sync_name(uint8_t sync)
+{
+    static const char *const names[USB_SYNC_COUNT] = { "feedback every 1 ms", "feedback every 4 ms", "no feedback" };
+    return names[sync < USB_SYNC_COUNT ? sync : USB_SYNC_FB_1MS];
+}
 void    usb_audio_set_enabled(bool on) { atomic_store(&s_enabled, on); }
 
 void usb_audio_start(ring_t *ring, uint8_t layout)
 {
     s_ring = ring;
     atomic_store(&s_layout, layout);
-    usb_descriptors_set_layout(layout);
+    atomic_store(&s_sync, atomic_load(&s_want_sync));
+    usb_descriptors_set_layout(layout, atomic_load(&s_sync));
     xTaskCreatePinnedToCore(usb_task, "usb", USB_TASK_STACK_SIZE, NULL, USB_TASK_PRIORITY, NULL, USB_TASK_CORE);
 }
 

@@ -34,6 +34,7 @@ static const char *TAG = "ctrl";
 #define NVS_KEY_BRIGHT  "bright"    // 背光百分比
 #define NVS_KEY_RATE    "outrate"   // 輸出取樣率的編號
 #define NVS_KEY_BOOST   "boost"     // 數位增益的編號
+#define NVS_KEY_SYNC    "usbsync"   // usb_sync_t
 #define SETTINGS_VER    7U          // 第 2 版沒有 height_db；第 3 版以前 7、8 號分別是舊的 Over-Ear 與 Over-Ear+，現在只有 7 號；第 4 版以前沒有 rooms；
                                     // 第 5 版以前沒有立體聲模式，3 號是 AirPlay；第 6 版以前立體聲模式沒有自己的寬度與音調 (rooms 少一組)
 #define SAVE_DELAY_US   3000000     // 最後一次調整 3 秒後才寫入，避免拖動滑桿時反覆抹寫
@@ -55,6 +56,8 @@ static _Atomic uint8_t s_out_rate;
 static uint8_t       s_out_rate_saved;
 static _Atomic uint8_t s_boost;
 static uint8_t       s_boost_saved;
+static uint8_t       s_sync_saved;
+_Static_assert(UI_SYNCS == USB_SYNC_COUNT, "the settings page lists every usb_sync_t");
 static float         s_core_load[2];
 
 void control_get_ui_prefs(uint8_t *lang, uint8_t *theme, uint8_t *vis, uint8_t *rot)
@@ -166,6 +169,11 @@ void control_load_settings(void)
             control_set_boost(boost);
             s_boost_saved = control_get_boost();
         }
+        uint8_t sync;
+        if (nvs_get_u8(h, NVS_KEY_SYNC, &sync) == ESP_OK) {
+            usb_audio_set_sync_setting(sync);
+            s_sync_saved = usb_audio_get_sync_setting();
+        }
         nvs_close(h);
     }
     hrtf_params_clamp(&p);
@@ -190,12 +198,13 @@ static void save_settings(const hrtf_params_t *p, const room_tuning_t rooms[ROOM
     }
 }
 
-static void save_ui(uint32_t v, uint8_t bright, uint8_t rate, uint8_t boost)
+static void save_ui(uint32_t v, uint8_t bright, uint8_t rate, uint8_t boost, uint8_t sync)
 {
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
         if (nvs_set_u32(h, NVS_KEY_UI, v) == ESP_OK && nvs_set_u8(h, NVS_KEY_BRIGHT, bright) == ESP_OK &&
-            nvs_set_u8(h, NVS_KEY_RATE, rate) == ESP_OK && nvs_set_u8(h, NVS_KEY_BOOST, boost) == ESP_OK && nvs_commit(h) == ESP_OK) {
+            nvs_set_u8(h, NVS_KEY_RATE, rate) == ESP_OK && nvs_set_u8(h, NVS_KEY_BOOST, boost) == ESP_OK &&
+            nvs_set_u8(h, NVS_KEY_SYNC, sync) == ESP_OK && nvs_commit(h) == ESP_OK) {
             ESP_LOGI(TAG, "display and output settings saved");
         }
         nvs_close(h);
@@ -255,7 +264,7 @@ static void print_help(void)
     out("\r\n=== ESP32-P4 HRTF DAC ===\r\n"
         " h help   i status   t self-test   0 defaults   o rotate screen   R reboot\r\n"
         " m 5.1/7.1/7.1.4/bypass/stereo/AirPlay   f output sample rate   g digital gain   p input peaks   b bypass on/off   v next profile   n next room   +/- volume\r\n"
-        " , previous track   / play or pause   . next track\r\n");
+        " , previous track   / play or pause   . next track   y USB clock sync\r\n");
     out(" e/E ambience   k/K head size   w/W width   c/C center   s/S surround\r\n"
         " l/L LFE   d/D bass   x/X treble      u/U front height   (lower case = down, upper case = up)\r\n");
 }
@@ -286,6 +295,13 @@ static void print_status(void)
         u.streaming ? "streaming" : "idle", (unsigned)u.rate, u.volume_db, u.mute ? " (mute)" : "",
         (unsigned)u.vol_sent, (unsigned)u.vol_read,
         (unsigned)u.packets, (unsigned)u.bad_packets);
+    usb_timing_t t;
+    usb_audio_get_timing(&t);
+    out("  USB timing (%s): gap 1..8+ =", usb_audio_sync_name(usb_audio_sync()));
+    for (uint32_t i = 1; i <= USB_GAP_MAX; i++) out(" %u", (unsigned)t.gap[i]);
+    out(" (0: %u) | late=%u empty=%u frames=%u | phase 0..7 =", (unsigned)t.gap[0], (unsigned)t.late, (unsigned)t.empty, (unsigned)t.frames);
+    for (uint32_t i = 0; i < 8U; i++) out(" %u", (unsigned)t.phase[i]);
+    out("\r\n");
     out("  DSP: load=%.1f%% peak=%.1f%% max_taps=%u | drift=%+.0f ppm level=%.0f underrun=%u overrun=%u\r\n"
         "  I2S: %u -> %u Hz (setting: %s), digital gain +%u dB%s, %s%s, late buffers=%u, longest gap=%.1f ms (limit %.1f)\r\n",
         a.load_avg, a.load_peak, (unsigned)a.max_taps, a.drift_ppm, a.level, (unsigned)a.underruns, (unsigned)a.overruns,
@@ -339,6 +355,12 @@ static void handle_key(char c)
             audio_input_media_key(c == ',' ? MEDIA_PREV : c == '.' ? MEDIA_NEXT : MEDIA_PLAY_PAUSE);
             out(audio_input_can_control() ? "media key sent\r\n" : "no player to control\r\n");
             return;
+        case 'y': {
+            const uint8_t next = (uint8_t)((usb_audio_get_sync_setting() + 1U) % USB_SYNC_COUNT);
+            usb_audio_set_sync_setting(next);
+            out("USB clock sync: %s, reconnecting\r\n", usb_audio_sync_name(next));
+            return;
+        }
         case 'R': out("reboot\r\n"); vTaskDelay(pdMS_TO_TICKS(100)); esp_restart(); return;
         case '0': hrtf_params_default(&p); room_tuning_reset_all(); break;
         case 'b': p.bypass = !p.bypass; break;
@@ -420,7 +442,7 @@ static void control_task(void *arg)
     s_uart_vprintf = esp_log_set_vprintf(log_vprintf);
     hrtf_params_t last = s_saved;
     uint32_t last_ui = s_ui_saved;
-    uint8_t last_bright = s_bright_saved, last_rate = s_out_rate_saved, last_boost = s_boost_saved;
+    uint8_t last_bright = s_bright_saved, last_rate = s_out_rate_saved, last_boost = s_boost_saved, last_sync = s_sync_saved;
     int64_t changed = 0;
 
     for (;;) {
@@ -441,13 +463,14 @@ static void control_task(void *arg)
         audio_input_poll(p.layout);
         measure_cores();
         const uint32_t ui = atomic_load(&s_ui);
-        const uint8_t bright = control_get_brightness(), rate = control_get_output_rate(), boost = control_get_boost();
-        if (!params_equal(&p, &last) || ui != last_ui || bright != last_bright || rate != last_rate || boost != last_boost) {
+        const uint8_t bright = control_get_brightness(), rate = control_get_output_rate(), boost = control_get_boost(), sync = usb_audio_get_sync_setting();
+        if (!params_equal(&p, &last) || ui != last_ui || bright != last_bright || rate != last_rate || boost != last_boost || sync != last_sync) {
             last = p;
             last_ui = ui;
             last_bright = bright;
             last_rate = rate;
             last_boost = boost;
+            last_sync = sync;
             changed = esp_timer_get_time();
         }
         const int64_t age = changed ? esp_timer_get_time() - changed : 0;
@@ -460,12 +483,13 @@ static void control_task(void *arg)
                 s_saved = p;
                 memcpy(s_saved_rooms, rooms, sizeof(rooms));
             }
-            if (ui != s_ui_saved || bright != s_bright_saved || rate != s_out_rate_saved || boost != s_boost_saved) {
-                save_ui(ui, bright, rate, boost);
+            if (ui != s_ui_saved || bright != s_bright_saved || rate != s_out_rate_saved || boost != s_boost_saved || sync != s_sync_saved) {
+                save_ui(ui, bright, rate, boost, sync);
                 s_ui_saved = ui;
                 s_bright_saved = bright;
                 s_out_rate_saved = rate;
                 s_boost_saved = boost;
+                s_sync_saved = sync;
             }
         }
         vTaskDelay(pdMS_TO_TICKS(10));

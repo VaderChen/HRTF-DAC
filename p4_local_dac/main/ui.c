@@ -77,6 +77,7 @@ static void get_prefs(ui_prefs_t *p)
     p->bright = control_get_brightness();
     p->out_rate = control_get_output_rate();
     p->boost = control_get_boost();
+    p->sync = usb_audio_get_sync_setting();
 }
 
 // 以 rot 方向註冊顯示器與觸控，並建立畫面。呼叫時 LVGL 任務必須未啟動或已暫停
@@ -175,7 +176,7 @@ static void on_timer(lv_timer_t *t)
     ui_model_t v = {
         .usb_mounted = u.mounted, .usb_high_speed = u.high_speed, .playing = a.playing, .switching = u.switching,
         .airplay = audio_input_layout() == HRTF_LAYOUT_AIRPLAY, .rate = a.rate, .out_rate = a.out_rate, .scope_rate = a.scope_rate,
-        .rate_setting = control_get_output_rate(), .boost_setting = control_get_boost(), .limiter_db = m.limiter_db, .load_pct = a.load_avg, .drift_ppm = a.drift_ppm,
+        .rate_setting = control_get_output_rate(), .boost_setting = control_get_boost(), .sync_setting = usb_audio_get_sync_setting(), .limiter_db = m.limiter_db, .load_pct = a.load_avg, .drift_ppm = a.drift_ppm,
         .taps = m.active_taps, .underruns = a.underruns + a.dma_late,
     };
     v.volume_db = audio_input_get_volume(&v.host_mute);
@@ -203,6 +204,7 @@ static void on_prefs(const ui_prefs_t *p)
     control_set_ui_prefs(p->lang, p->theme, p->vis, p->rot);
     control_set_output_rate(p->out_rate);
     control_set_boost(p->boost);
+    usb_audio_set_sync_setting(p->sync);
     if (p->bright != control_get_brightness()) {
         control_set_brightness(p->bright);
         bsp_display_brightness_set(control_get_brightness());

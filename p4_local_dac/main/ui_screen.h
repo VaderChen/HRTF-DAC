@@ -16,7 +16,7 @@ typedef struct {
     wifi_info_t wifi;
     uint32_t rate, out_rate;    // 來源與輸出的取樣率
     uint32_t scope_rate;    // hrtf_engine_read_scope() 的取樣率
-    uint8_t  rate_setting, boost_setting;   // 同 ui_prefs_t，單鍵指令也能改變
+    uint8_t  rate_setting, boost_setting, sync_setting;     // 同 ui_prefs_t，單鍵指令也能改變
     float    volume_db;     // 目前來源的音量 (<= 0 dB)
     float    in_peak[AUDIO_IN_CHANNELS], out_peak[AUDIO_OUT_CHANNELS];  // 線性峰值
     float    limiter_db, load_pct, drift_ppm;
@@ -31,6 +31,7 @@ typedef struct {
     uint8_t bright;         // 背光百分比，UI_BRIGHT_MIN ~ 100
     uint8_t out_rate;       // 輸出取樣率：0 = 自動 (與來源相同)，其餘為 rc_rates[out_rate - 1]
     uint8_t boost;          // 數位增益：0 = 原始，1 = +3 dB，2 = +6 dB
+    uint8_t sync;           // USB 時脈配合：0 = 每 1 ms，1 = 每 4 ms，2 = 取消
 } ui_prefs_t;
 
 // 依 scr 所在顯示器的尺寸採用直式或橫式版面。換方向後以新的 scr 再呼叫一次，會停留在原本的頁面

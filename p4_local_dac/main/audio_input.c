@@ -14,6 +14,8 @@ uint8_t  audio_input_layout(void)    { return atomic_load(&s_air) ? HRTF_LAYOUT_
 uint32_t audio_input_rate(void)      { return atomic_load(&s_air) ? airplay_rate() : usb_audio_rate(); }
 bool     audio_input_streaming(void) { return atomic_load(&s_air) ? airplay_streaming() : usb_audio_streaming(); }
 
+uint8_t  audio_input_sync(void)      { return atomic_load(&s_air) ? USB_SYNC_NONE : usb_audio_sync(); }
+
 void audio_input_set_feedback(uint32_t fs, float corr)
 {
     if (!atomic_load(&s_air)) {

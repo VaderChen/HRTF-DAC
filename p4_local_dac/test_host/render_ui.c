@@ -382,10 +382,34 @@ int main(int argc, char **argv)
         p.bypass = false; hrtf_engine_set_params(&p); run(2, &m); CHECK(!lv_obj_has_state(b, LV_STATE_DISABLED) && shows(orig));
         swipe_text(title, -60, &m); run(20, &m); CHECK(s_got.boost == 1); run(2, &m);
     }
-    // 設定頁的五個泡泡；開啟後點泡泡以外的地方關閉
-    static const char *const prefs_shot[5] = { "pick_language", "pick_color", "pick_rotation", "pick_rate", "pick_boost" };
-    const uint32_t titles[5] = { T_LANGUAGE, T_COLOR, T_ROTATION, T_OUT_RATE, T_BOOST };
-    for (int i = 0; i < 5; i++) {
+    // USB 時脈配合：三個選項、預設每 1 ms；直通時仍可選；與旁邊的取樣率都不可超出頁面，標題不可碰到右側的圓點
+    {
+        const char *const title = ui_text(prefs.lang, T_SYNC);
+        static const uint32_t both[2] = { T_SYNC, T_OUT_RATE };
+        static const int32_t dots[2] = { UI_SYNCS, 9 };
+        for (int i = 0; i < 2; i++) {
+            lv_obj_t *const tl = find_text(lv_screen_active(), ui_text(prefs.lang, both[i])), *const b = lv_obj_get_parent(tl);
+            lv_point_t sz;
+            lv_area_t a, page;
+            lv_text_get_size(&sz, ui_text(prefs.lang, both[i]), lv_obj_get_style_text_font(tl, 0), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            lv_obj_get_coords(b, &a); lv_obj_get_coords(lv_obj_get_parent(b), &page);
+            const int32_t left = lv_area_get_width(&a) - 16 - lv_obj_get_width(lv_obj_get_child(b, -1)) - (78 + sz.x);
+            CHECK(a.y2 <= page.y2 && a.x2 <= page.x2 && left >= 8);
+            if (left < 8) printf("  標題太長：%s 剩 %d px (%d 個圓點)\n", ui_text(prefs.lang, both[i]), (int)left, (int)dots[i]);
+        }
+        const int calls = s_calls;
+        CHECK(shows(ui_text(prefs.lang, T_SYNC_0)));
+        tap_text(title, &m); CHECK(bubble_open()); shot(dir, "pick_sync", &m);
+        tap_text(ui_text(prefs.lang, T_SYNC_0 + 2), &m); CHECK(s_calls == calls + 1 && s_got.sync == 2 && s_got.boost == 0 && s_got.lang == prefs.lang && !bubble_open());
+        ui_model_t y = m; y.sync_setting = 1; run(2, &y); CHECK(shows(ui_text(prefs.lang, T_SYNC_0 + 1)) && !shows(ui_text(prefs.lang, T_SYNC_0)));    // 單鍵指令
+        shot(dir, "settings_sync", &y);
+        p.bypass = true; hrtf_engine_set_params(&p); run(2, &y); CHECK(!lv_obj_has_state(lv_obj_get_parent(find_text(lv_screen_active(), title)), LV_STATE_DISABLED));
+        p.bypass = false; hrtf_engine_set_params(&p); run(2, &m); CHECK(shows(ui_text(prefs.lang, T_SYNC_0)));
+    }
+    // 設定頁的六個泡泡；開啟後點泡泡以外的地方關閉
+    static const char *const prefs_shot[6] = { "pick_language", "pick_color", "pick_rotation", "pick_rate", "pick_boost", "pick_sync" };
+    const uint32_t titles[6] = { T_LANGUAGE, T_COLOR, T_ROTATION, T_OUT_RATE, T_BOOST, T_SYNC };
+    for (int i = 0; i < 6; i++) {
         tap_text(ui_text(prefs.lang, titles[i]), &m); shot(dir, prefs_shot[i], &m); CHECK(bubble_open());
         touch(2, 2, 2, &m); CHECK(!bubble_open());
     }

@@ -31,6 +31,10 @@ static const char *const s_text[T_COUNT][LANG_COUNT] = {
     [T_OUT_RATE]   = { "OUTPUT SAMPLE RATE", "輸出取樣率", "输出采样率", "出力サンプルレート", "출력 샘플 레이트", "AUSGABE-ABTASTRATE", "FRÉQUENCE DE SORTIE", "FRECUENCIA DE SALIDA" },
     [T_BOOST]      = { "DIGITAL GAIN (reduces dynamic range)", "數位增益（開啟會降低動態範圍）", "数字增益（开启会降低动态范围）", "デジタルゲイン（ダイナミックレンジ縮小）", "디지털 게인 (켜면 다이내믹 레인지 감소)", "DIGITAL-GAIN (verringert die Dynamik)", "GAIN NUMÉRIQUE (réduit la dynamique)", "GANANCIA DIGITAL (reduce la dinámica)" },
     [T_ORIGINAL]   = { "Original", "原始", "原始", "オリジナル", "원본", "Original", "Original", "Original" },
+    [T_SYNC]       = { "USB CLOCK SYNC", "USB 時脈配合", "USB 时钟配合", "USB クロック同期", "USB 클럭 동기", "USB-TAKTABGLEICH", "SYNCHRO D'HORLOGE USB", "SINCRONÍA DE RELOJ USB" },
+    [T_SYNC_0]     = { "Every 1 ms", "每 1 毫秒", "每 1 毫秒", "1 ms ごと", "1 ms마다", "Alle 1 ms", "Toutes les 1 ms", "Cada 1 ms" },
+    [T_SYNC_0 + 1] = { "Every 4 ms", "每 4 毫秒", "每 4 毫秒", "4 ms ごと", "4 ms마다", "Alle 4 ms", "Toutes les 4 ms", "Cada 4 ms" },
+    [T_SYNC_0 + 2] = { "Off", "取消", "取消", "オフ", "끄기", "Aus", "Désactivée", "Desactivada" },
     [T_AUTO]       = { "Auto", "自動", "自动", "自動", "자동", "Auto", "Auto", "Auto" },
 
     [T_THEME_0]     = { "Bright", "明亮", "明亮", "ブライト", "밝음", "Hell", "Lumineux", "Luminoso" },

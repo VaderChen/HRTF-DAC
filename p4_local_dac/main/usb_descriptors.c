@@ -5,6 +5,7 @@
 #include "usb_audio.h"
 
 #define USB_VID                     0x303A
+#define BCD_DEVICE                  0x0113      // 描述符有變更時遞增，讓電腦重新讀取
 // 各格式用不同 PID：作業系統會依 PID 快取描述符與喇叭設定 (S3 版為 0x4051)
 #define USB_PID_51                  0x4052
 #define USB_PID_71                  0x4053
@@ -39,7 +40,7 @@ static tusb_desc_device_t s_device = {
     .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
     .idVendor           = USB_VID,
     .idProduct          = USB_PID_51,
-    .bcdDevice          = 0x0113,       // 描述符有變更時遞增，讓電腦重新讀取
+    .bcdDevice          = BCD_DEVICE,
     .iManufacturer      = 1,
     .iProduct           = 2,
     .iSerialNumber      = 3,
@@ -160,11 +161,36 @@ static const layout_desc_t s_layouts[HRTF_LAYOUT_USB_COUNT] = {
 };
 static const layout_desc_t *s_cur = &s_layouts[HRTF_LAYOUT_51];
 
-void usb_descriptors_set_layout(uint8_t layout)
+#define CONFIG_MAX (sizeof(s_config_714) > sizeof(s_config_stereo) ? sizeof(s_config_714) : sizeof(s_config_stereo))
+static uint8_t s_config[CONFIG_MAX];        // 目前使用的描述符：由上面的常數複製，再依時脈配合方式修改
+
+// 只能在斷線時呼叫
+void usb_descriptors_set_layout(uint8_t layout, uint8_t sync)
 {
     s_cur = &s_layouts[layout < HRTF_LAYOUT_USB_COUNT ? layout : HRTF_LAYOUT_51];
+    const uint8_t *const src = s_cur->config;
+    const uint32_t total = tu_u16(src[3], src[2]);
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < total; i += src[i]) {
+        uint8_t *const d = &s_config[n];
+        memcpy(d, &src[i], src[i]);
+        if (d[1] == TUSB_DESC_INTERFACE && d[2] == ITF_AS && d[4] == 2U && sync == USB_SYNC_NONE) {
+            d[4] = 1;                                           // 端點數：只剩音訊資料
+        } else if (d[1] == TUSB_DESC_ENDPOINT && d[2] == EP_AUDIO_OUT && sync == USB_SYNC_NONE) {
+            d[3] = TUSB_XFER_ISOCHRONOUS | TUSB_ISO_EP_ATT_ADAPTIVE | TUSB_ISO_EP_ATT_DATA;
+        } else if (d[1] == TUSB_DESC_ENDPOINT && d[2] == EP_AUDIO_FB) {
+            if (sync == USB_SYNC_NONE) {
+                continue;
+            }
+            d[6] = (sync == USB_SYNC_FB_4MS) ? 6 : 4;           // 2^(n-1) 個微幀
+        }
+        n += src[i];
+    }
+    s_config[2] = TU_U16_LOW(n);
+    s_config[3] = TU_U16_HIGH(n);
     s_device.idProduct = s_cur->pid;
-    g_uac_desc_len = s_cur->uac_len;
+    s_device.bcdDevice = (uint16_t)(BCD_DEVICE + 0x1000U * sync);       // 描述符不同，版本也要不同，主機才不會沿用快取
+    g_uac_desc_len = (uint16_t)(s_cur->uac_len - (total - n));
 }
 
 // Full-Speed 頻寬放不下 24-bit 5.1：只提供 CDC，畫面會提示改插高速埠
@@ -179,7 +205,7 @@ const uint8_t *tud_descriptor_device_qualifier_cb(void) { return (const uint8_t 
 
 static const uint8_t *config_desc(bool high_speed)
 {
-    return high_speed ? s_cur->config : s_config_fs;
+    return high_speed ? s_config : s_config_fs;
 }
 
 const uint8_t *tud_descriptor_configuration_cb(uint8_t index)
@@ -191,7 +217,7 @@ const uint8_t *tud_descriptor_configuration_cb(uint8_t index)
 const uint8_t *tud_descriptor_other_speed_configuration_cb(uint8_t index)
 {
     (void)index;
-    static uint8_t buf[sizeof(s_config_714) > sizeof(s_config_stereo) ? sizeof(s_config_714) : sizeof(s_config_stereo)];
+    static uint8_t buf[CONFIG_MAX];
     const uint8_t *d = config_desc(tud_speed_get() != TUSB_SPEED_HIGH);
     memcpy(buf, d, tu_u16(d[3], d[2]));
     buf[1] = TUSB_DESC_OTHER_SPEED_CONFIG;
